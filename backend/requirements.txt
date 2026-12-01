@@ -7,3 +7,5 @@ shapely==2.0.6
 python-multipart==0.0.12
 pdfplumber==0.11.10
 reportlab==4.2.5
+pymysql==1.2.4
+python-dotenv==1.2.3

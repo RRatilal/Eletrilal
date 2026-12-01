@@ -17,7 +17,7 @@ from database import init_db
 import models  # noqa: F401 - necessário para o create_all conhecer as tabelas
 from routers import projects, upload, export
 
-# Cria as tabelas e índices no SQLite se ainda não existirem
+# Cria as tabelas e índices no MySQL se ainda não existirem
 init_db()
 
 app = FastAPI(
