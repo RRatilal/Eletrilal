@@ -38,6 +38,15 @@ MIN_SECTION = {
     "specific": 2.5,  # NBR 5410 requires 2.5 mm² for general power circuits
 }
 
+# Disjuntor mínimo recomendado por categoria de circuito, independentemente
+# da corrente real calculada — regra prática (tabela de referência do
+# utilizador). Não se aplica a "specific" (TUE): cargas dedicadas variam
+# demasiado em potência para um piso único fazer sentido.
+BREAKER_MIN_BY_TYPE = {
+    "lighting": 10.0,
+    "sockets": 16.0,
+}
+
 # Fator de segurança recomendado pelo RTIEBT, aplicado à corrente de
 # projeto (Ib) antes de escolher o disjuntor.
 SAFETY_FACTOR_RTIEBT = 1.25
@@ -170,6 +179,12 @@ def calculateCircuit(
 
     # ─── Step C: Breaker (In) ──────────────────────────────────────────────
     In = choose_breaker_iec(Ib * SAFETY_FACTOR_RTIEBT)
+
+    # Piso mínimo por categoria (Iluminação 10A / TUG 16A) — regra prática,
+    # não normativa, mas exigida pelo utilizador como referência de projeto.
+    piso_minimo = BREAKER_MIN_BY_TYPE.get(circuitType)
+    if piso_minimo is not None and In < piso_minimo:
+        In = piso_minimo
 
     # Warn if the design current exceeds the largest available breaker (63 A)
     max_breaker = float(BREAKERS_IEC_60898[-1])

@@ -6,13 +6,18 @@ import {
   IconTomada, IconTomadaMedia, IconTomadaAlta,
   IconTomadaTrifasica, IconTomadaSensor, IconTomadaDupla, IconTomadaTripla,
   IconTelefonia, IconDados, IconTv, IconCampainha, IconCamera,
-  IconPassagemSobe, IconPassagemDesce,
-  IconCaixaPassagem,
+  IconPassagemSobe, IconPassagemDesce, IconCaixaPassagem,
   IconInterruptorSimples, IconInterruptorDuplo, IconInterruptorTriplo,
   IconInterruptorIntermediario, IconInterruptorParalelo,
   IconInterruptorDimmer, IconInterruptorPulsador,
   IconQuadro, IconQuadroParcial,
 } from "../Icons/ElectricalIcons";
+import {
+  IconDivisao,
+  IconModoCabo,
+  IconFitaLed,
+  IconSetaBaixo,
+} from "./ToolbarIcons";
 import "./ComponentToolbar.css";
 
 const CATEGORIAS = [
@@ -82,12 +87,18 @@ const CATEGORIAS = [
   }
 ];
 
-export default function ComponentToolbar({ onCriarRoom }) {
+export default function ComponentToolbar({
+  onCriarRoom,
+  modoCabo,
+  onToggleModoCabo,
+  modoFitaLed,
+  onToggleModoFitaLed,
+}) {
   const [dropdownAberto, setDropdownAberto] = useState(null); // id de categoria ou "divisao"
   const [roomNome, setRoomNome] = useState("");
   const [roomLargura, setRoomLargura] = useState("4.00");
   const [roomAltura, setRoomAltura] = useState("4.00");
-  
+
   const toolbarRef = useRef(null);
 
   // Fechar dropdowns ao clicar fora
@@ -123,128 +134,152 @@ export default function ComponentToolbar({ onCriarRoom }) {
 
   return (
     <div className="component-toolbar" ref={toolbarRef}>
-      {/* 🧱 DIVISÃO MANUAL */}
-      <div className="toolbar-item-wrapper">
-        <button
-          className={`toolbar-category-btn ${dropdownAberto === "divisao" ? "active" : ""}`}
-          onClick={() => toggleDropdown("divisao")}
-          title="Criar divisão retangular manual"
-        >
-          <span className="btn-icon">🧱</span>
-          <span className="btn-label">Divisão Manual</span>
-        </button>
-
-        {dropdownAberto === "divisao" && (
-          <div className="toolbar-dropdown-menu room-creator-dropdown">
-            <h4>Criar Divisão Manual</h4>
-            <div className="dropdown-field">
-              <label>Nome da Divisão</label>
-              <input
-                placeholder="Ex: Sala, Quarto..."
-                value={roomNome}
-                onChange={(e) => setRoomNome(e.target.value)}
-              />
-            </div>
-            <div className="dropdown-row">
-              <div className="dropdown-field">
-                <label>Largura (m)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={roomLargura}
-                  onChange={(e) => setRoomLargura(e.target.value)}
-                />
-              </div>
-              <div className="dropdown-field">
-                <label>Comprimento (m)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={roomAltura}
-                  onChange={(e) => setRoomAltura(e.target.value)}
-                />
-              </div>
-            </div>
-            <button className="dropdown-action-btn" onClick={handleCriarRoom}>
-              ＋ Adicionar ao Canvas
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className="toolbar-vertical-divider" />
-
-      {/* CATEGORIAS DROPDOWN */}
-      {CATEGORIAS.map((cat) => (
-        <div key={cat.id} className="toolbar-item-wrapper">
+      {/* ─── Desenho ─────────────────────────────────────────────── */}
+      <div className="ctb-group">
+        <div className="toolbar-item-wrapper">
           <button
-            className={`toolbar-category-btn ${dropdownAberto === cat.id ? "active" : ""}`}
-            onClick={() => toggleDropdown(cat.id)}
+            type="button"
+            className={`tbtn ctb-btn ${dropdownAberto === "divisao" ? "active" : ""}`}
+            onClick={() => toggleDropdown("divisao")}
+            aria-expanded={dropdownAberto === "divisao"}
+            aria-haspopup="true"
+            aria-label="Divisão manual"
+            data-tip={dropdownAberto === "divisao" ? "Fechar divisão manual" : "Divisão manual"}
           >
-            <span className="btn-icon">
-              <IconRenderer IconComponent={cat.icon} size={22} />
-            </span>
-            <span className="btn-label">{cat.label}</span>
-            <span className="btn-arrow">▾</span>
+            <IconDivisao size={19} />
           </button>
 
-          {dropdownAberto === cat.id && (
-            <div className="toolbar-dropdown-menu components-grid-dropdown">
-              <div className="dropdown-hint">Arraste os símbolos para a planta:</div>
-              <div className="dropdown-grid">
-                {cat.items.map((item) => (
-                  <div
-                    key={item.tipo}
-                    className="dropdown-component-item"
-                    draggable
-                    onDragStart={(e) => handleDragStart(e, item.tipo)}
-                    title="Arraste para a planta"
-                  >
-                    <div className={`dropdown-component-icon type-${cat.id}`}>
-                      <IconRenderer IconComponent={item.icon} size={32} />
-                    </div>
-                    <span className="dropdown-component-label">{item.label}</span>
-                  </div>
-                ))}
+          {dropdownAberto === "divisao" && (
+            <div className="toolbar-dropdown-menu room-creator-dropdown">
+              <h4>Criar Divisão Manual</h4>
+              <div className="dropdown-field">
+                <label>Nome da Divisão</label>
+                <input
+                  placeholder="Ex: Sala, Quarto..."
+                  value={roomNome}
+                  onChange={(e) => setRoomNome(e.target.value)}
+                />
               </div>
+              <div className="dropdown-row">
+                <div className="dropdown-field">
+                  <label>Largura (m)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={roomLargura}
+                    onChange={(e) => setRoomLargura(e.target.value)}
+                  />
+                </div>
+                <div className="dropdown-field">
+                  <label>Comprimento (m)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={roomAltura}
+                    onChange={(e) => setRoomAltura(e.target.value)}
+                  />
+                </div>
+              </div>
+              <button className="dropdown-action-btn" onClick={handleCriarRoom}>
+                ＋ Adicionar ao Canvas
+              </button>
             </div>
           )}
         </div>
-      ))}
 
-      <div className="toolbar-vertical-divider" />
+        <button
+          type="button"
+          className={`tbtn ctb-btn ${modoCabo ? "active" : ""}`}
+          onClick={onToggleModoCabo}
+          aria-pressed={!!modoCabo}
+          data-tip={modoCabo ? "Sair do modo cabo (Esc)" : "Modo cabo"}
+          aria-label={modoCabo ? "Sair do modo cabo" : "Desenhar cabo entre componentes"}
+        >
+          <IconModoCabo size={19} />
+        </button>
 
-      {/* ⚡ QUADROS (Geral QGBT & Parcial QP) */}
-      <div className="toolbar-item-wrapper">
+        <button
+          type="button"
+          className={`tbtn ctb-btn ${modoFitaLed ? "active" : ""}`}
+          onClick={onToggleModoFitaLed}
+          aria-pressed={!!modoFitaLed}
+          data-tip={modoFitaLed ? "Sair do modo fita LED (Esc)" : "Fita de LED"}
+          aria-label={modoFitaLed ? "Sair do modo fita LED" : "Desenhar fita de LED (polyline)"}
+        >
+          <IconFitaLed size={19} />
+        </button>
+      </div>
+
+      <div className="tbar-divider" />
+
+      {/* ─── Componentes ─────────────────────────────────────────── */}
+      <div className="ctb-group">
+        {CATEGORIAS.map((cat) => (
+          <div key={cat.id} className="toolbar-item-wrapper">
+            <button
+              type="button"
+              className={`tbtn ctb-btn ctb-cat ${dropdownAberto === cat.id ? "active" : ""}`}
+              onClick={() => toggleDropdown(cat.id)}
+              aria-expanded={dropdownAberto === cat.id}
+              aria-haspopup="true"
+              aria-label={cat.label}
+              data-tip={dropdownAberto === cat.id ? `Fechar ${cat.label}` : cat.label}
+            >
+              <IconRenderer IconComponent={cat.icon} size={18} />
+              <IconSetaBaixo size={9} />
+            </button>
+
+            {dropdownAberto === cat.id && (
+              <div className="toolbar-dropdown-menu components-grid-dropdown">
+                <div className="dropdown-hint">Arraste os símbolos para a planta:</div>
+                <div className="dropdown-grid">
+                  {cat.items.map((item) => (
+                    <div
+                      key={item.tipo}
+                      className="dropdown-component-item"
+                      draggable
+                      onDragStart={(e) => handleDragStart(e, item.tipo)}
+                      title={`Arraste ${item.label} para a planta`}
+                    >
+                      <div className={`dropdown-component-icon type-${cat.id}`}>
+                        <IconRenderer IconComponent={item.icon} size={32} />
+                      </div>
+                      <span className="dropdown-component-label">{item.label}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="tbar-divider" />
+
+      {/* ─── Quadros ─────────────────────────────────────────────── */}
+      <div className="ctb-group">
         <div
-          className="toolbar-category-btn single-btn"
+          className="tbtn ctb-btn ctb-drag"
           draggable
           onDragStart={(e) => handleDragStart(e, "quadro")}
           title="Arraste o Quadro Geral (QGBT) para o canvas"
+          data-tip="Quadro Geral (QGBT)"
+          aria-label="Arrastar o Quadro Geral (QGBT)"
+          role="button"
         >
-          <span className="btn-icon">
-            <IconRenderer IconComponent={IconQuadro} size={22} />
-          </span>
-          <span className="btn-label">Quadro Geral</span>
+          <IconRenderer IconComponent={IconQuadro} size={18} />
         </div>
-      </div>
-
-      <div className="toolbar-item-wrapper">
         <div
-          className="toolbar-category-btn single-btn"
+          className="tbtn ctb-btn ctb-drag"
           draggable
           onDragStart={(e) => handleDragStart(e, "quadro_parcial")}
           title="Arraste o Quadro Parcial (ex: Anexo) para o canvas"
+          data-tip="Quadro Parcial (QP)"
+          aria-label="Arrastar o Quadro Parcial (QP)"
+          role="button"
         >
-          <span className="btn-icon">
-            <IconRenderer IconComponent={IconQuadroParcial} size={22} />
-          </span>
-          <span className="btn-label">Quadro Parcial</span>
+          <IconRenderer IconComponent={IconQuadroParcial} size={18} />
         </div>
-      </div>
-
-      <div className="toolbar-hint-text">
-        💡 Arraste qualquer símbolo para posicionar no desenho.
       </div>
     </div>
   );

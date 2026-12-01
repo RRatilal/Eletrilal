@@ -98,7 +98,6 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
   const toast = useToast();
 
   // ─── UI State ────────────────────────────────────────────────────────────
-  const [painelEsquerdoAberto, setPainelEsquerdoAberto] = useState(false);
   const [painelDireitoAberto, setPainelDireitoAberto] = useState(true);
   const [modoCabo, setModoCabo] = useState(false);
   const modoCaboRef = useRef(false);
@@ -363,15 +362,9 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
         onImportarPlantaPDF={() => setPdfImporterAberto(true)}
         onPdfToDxf={() => setPdfToDxfAberto(true)}
         onVoltar={voltarHome}
-        painelEsquerdoAberto={painelEsquerdoAberto}
-        onTogglePainelEsquerdo={() => setPainelEsquerdoAberto((v) => !v)}
         painelDireitoAberto={painelDireitoAberto}
         onTogglePainelDireito={() => setPainelDireitoAberto((v) => !v)}
         autosaveEstado={autosaveEstado}
-        modoCabo={modoCabo}
-        onToggleModoCabo={() => setModoCabo((v) => !v)}
-        modoFitaLed={modoFitaLed}
-        onToggleModoFitaLed={() => setModoFitaLed((v) => !v)}
         modo3D={modo3D}
         onToggleModo3D={() => { setModo3D((v) => !v); setModoCabo(false); setModoFitaLed(false); setFiacaoVisivel(false); }}
         gridVisivel={gridVisivel}
@@ -382,7 +375,15 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
         onExportarPDF={() => setExportPdfAberto(true)}
       />
 
-      {!modo3D && <ComponentToolbar onCriarRoom={handleCriarRoom} />}
+      {!modo3D && (
+        <ComponentToolbar
+          onCriarRoom={handleCriarRoom}
+          modoCabo={modoCabo}
+          onToggleModoCabo={() => setModoCabo((v) => !v)}
+          modoFitaLed={modoFitaLed}
+          onToggleModoFitaLed={() => setModoFitaLed((v) => !v)}
+        />
+      )}
 
       {pdfImporterAberto && (
         <PdfImporter projectId={projeto.id} onRoomsCreated={handleRoomsImportadas} onClose={() => setPdfImporterAberto(false)} />

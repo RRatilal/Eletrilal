@@ -894,25 +894,31 @@ def gerar_pdf_projeto(caminho_saida, projeto, geometria=None, componentes=None, 
 
     if config.get("incluir_unifilar", True):
         canvas.showPage()
-        desenhar_diagrama_unifilar(
+        paginas_diagrama = desenhar_diagrama_unifilar(
             canvas, largura, altura, circuitos, resultados, nome,
             quadros=quadros,
             disjuntor_geral=config.get("disjuntor_geral_a", 32),
             diferencial=config.get("diferencial_a", 40),
         )
-        # A tabela tenta ocupar a mesma folha do unifilar. Se não couber,
-        # mantém-se a página limpa e cria-se uma folha dedicada completa.
-        coluna_esquerda = largura * 0.52
-        coluna_direita_x = coluna_esquerda + 18
-        coluna_direita_w = largura - coluna_direita_x - 36
-        tabela_altura = _desenhar_tabela_circuitos_completa(
-            canvas, largura, altura, circuitos, resultados, nome,
-            y_top=altura - 55, titulo=True,
-            x_left=coluna_direita_x, largura_max=coluna_direita_w,
-        )
-        if tabela_altura > altura - 55 - 36:
+        if paginas_diagrama and paginas_diagrama > 1:
+            # Diagrama ocupou várias páginas: a tabela completa vai para uma
+            # folha dedicada para não sobrepor o último quadro.
             canvas.showPage()
             _desenhar_tabela_circuitos_completa(canvas, largura, altura, circuitos, resultados, nome)
+        else:
+            # A tabela tenta ocupar a mesma folha do unifilar, na coluna
+            # direita. Se não couber, cria-se uma folha dedicada completa.
+            coluna_esquerda = largura * 0.52
+            coluna_direita_x = coluna_esquerda + 18
+            coluna_direita_w = largura - coluna_direita_x - 36
+            tabela_altura = _desenhar_tabela_circuitos_completa(
+                canvas, largura, altura, circuitos, resultados, nome,
+                y_top=altura - 55, titulo=True,
+                x_left=coluna_direita_x, largura_max=coluna_direita_w,
+            )
+            if tabela_altura > altura - 55 - 36:
+                canvas.showPage()
+                _desenhar_tabela_circuitos_completa(canvas, largura, altura, circuitos, resultados, nome)
 
     canvas.save()
     return caminho_saida

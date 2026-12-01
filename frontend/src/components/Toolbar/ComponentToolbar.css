@@ -1,98 +1,77 @@
+/* ========================================================================
+   ComponentToolbar — Fila de desenho (só ícones com etiqueta no hover)
+   A barra usa o sistema partilhado .tbtn + [data-tip] definido em Toolbar.css.
+   ======================================================================== */
+
 .component-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background-color: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-default);
-  padding: 8px 16px;
-  height: 48px;
-  color: var(--text-primary);
-  font-family: var(--font-family);
-  user-select: none;
   position: fixed;
   top: var(--toolbar-height);
   left: 0;
   right: 0;
+  height: var(--toolbar-height);
   z-index: 99;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 0 var(--space-sm);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-default);
   box-shadow: var(--shadow-sm);
+  color: var(--text-primary);
+  font-family: var(--font-family);
+  user-select: none;
+}
+
+/* Grupo de ferramentas com a mesma altura da barra */
+.ctb-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .toolbar-item-wrapper {
   position: relative;
-  display: inline-block;
-}
-
-.toolbar-category-btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--text-secondary);
-  padding: 6px 12px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  height: 32px;
+  flex-shrink: 0;
 }
 
-.toolbar-category-btn:hover {
-  background-color: var(--bg-tertiary);
-  color: var(--text-primary);
+/* Botões de categoria com ícone + seta */
+.ctb-cat {
+  gap: 1px;
+  padding: 0 3px 0 2px;
+  width: auto;
 }
 
-.toolbar-category-btn.active {
-  background-color: var(--bg-tertiary);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
+.ctb-cat svg:last-child {
+  opacity: 0.55;
 }
 
-.toolbar-category-btn.single-btn {
+/* Itens arrastáveis (quadros) */
+.ctb-drag {
+  cursor: grab;
   border: 1px dashed var(--border-default);
 }
 
-.toolbar-category-btn.single-btn:hover {
-  border-color: var(--accent-primary);
-  background-color: var(--accent-glow);
+.ctb-drag:hover {
+  background: var(--accent-glow);
+  border-color: rgba(255, 166, 43, 0.55);
   color: var(--accent-primary);
 }
 
-.btn-icon {
-  font-size: 15px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.ctb-drag:active {
+  cursor: grabbing;
+  transform: scale(0.96);
 }
 
-/* Wrapper para ícones SVG */
-.svg-icon-wrapper {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.btn-arrow {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.toolbar-vertical-divider {
-  width: 1px;
-  height: 20px;
-  background-color: var(--border-default);
-  margin: 0 4px;
-}
-
-/* Dropdown Menu Geral */
+/* ─── Dropdown Menu Geral ───────────────────────────────────────── */
 .toolbar-dropdown-menu {
   position: absolute;
-  top: 38px;
+  top: calc(100% + 8px);
   left: 0;
   background: var(--bg-dropdown);
   border: 1px solid var(--border-default);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), var(--shadow-lg);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
   padding: 16px;
@@ -255,17 +234,10 @@
   text-overflow: ellipsis;
 }
 
-/* Dica de texto do final */
-.toolbar-hint-text {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-/* Melhorias para light mode: dropdowns com bordas mais visíveis */
+/* ─── Melhorias para light mode ────────────────────────────────── */
 [data-theme="light"] .toolbar-dropdown-menu {
   border: 1px solid var(--border-strong);
-  box-shadow: 0 10px 25px -5px rgba(0,0,0,0.08), 0 8px 10px -6px rgba(0,0,0,0.06);
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.08), 0 8px 10px -6px rgba(0, 0, 0, 0.06);
 }
 
 [data-theme="light"] .dropdown-component-item {
@@ -273,5 +245,9 @@
 }
 
 [data-theme="light"] .dropdown-component-item:hover {
+  border-color: var(--border-strong);
+}
+
+[data-theme="light"] .ctb-drag {
   border-color: var(--border-strong);
 }

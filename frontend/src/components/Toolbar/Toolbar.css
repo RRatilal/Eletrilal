@@ -1,314 +1,231 @@
 /* ========================================================================
-   Toolbar — Minimal top bar + Floating left panel
+   Toolbar — Fila superior (só ícones, etiqueta no hover)
+   Partilha o sistema .tbtn + [data-tip] com a barra de desenho (fila 2).
    ======================================================================== */
 
-/* ─── Minimal Top Bar ──────────────────────────────────────────── */
+/* ─── Botão de ícone partilhado (filas 1 e 2) ───────────────────── */
+.tbtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color var(--transition-fast), background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.tbtn svg {
+  display: block;
+}
+
+.tbtn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.tbtn:active {
+  transform: scale(0.96);
+}
+
+.tbtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.tbtn:disabled:hover {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.tbtn:disabled:active {
+  transform: none;
+}
+
+.tbtn.active {
+  background: var(--accent-glow);
+  border-color: rgba(255, 166, 43, 0.5);
+  color: var(--accent-primary);
+}
+
+/* ─── Etiqueta no hover (data-tip) ──────────────────────────────── */
+[data-tip] {
+  position: relative;
+}
+
+[data-tip]:hover::after,
+[data-tip]:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 600;
+  max-width: 260px;
+  padding: 4px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-dropdown);
+  color: var(--text-primary);
+  font-family: var(--font-family);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--shadow-md);
+  pointer-events: none;
+  animation: tip-in 120ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Não sobrepor a etiqueta a um menu aberto do próprio botão. */
+.tbtn[aria-expanded="true"]::after {
+  display: none;
+}
+
+[data-tip]:disabled:hover::after {
+  display: none;
+}
+
+@keyframes tip-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(-2px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+
+/* Junto à aresta direita do ecrã a etiqueta alinha à direita. */
+.tbar-cluster-edge [data-tip]::after {
+  left: auto;
+  right: 0;
+  transform: translateX(0);
+}
+
+.tbar-cluster-edge [data-tip]:hover::after,
+.tbar-cluster-edge [data-tip]:focus-visible::after {
+  animation-name: tip-in-edge;
+}
+
+@keyframes tip-in-edge {
+  from { opacity: 0; transform: translateX(6px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+/* ─── Fila superior ─────────────────────────────────────────────── */
 .toolbar-minimal {
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
   height: var(--toolbar-height);
+  z-index: 100;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 var(--space-md);
+  gap: var(--space-md);
+  padding: 0 var(--space-sm) 0 var(--space-xs);
   background: var(--bg-toolbar);
-  border-bottom: 1px solid var(--border-subtle);
-  z-index: 100;
-  gap: var(--space-sm);
+  border-bottom: 1px solid var(--border-default);
+  box-shadow: var(--shadow-sm);
 }
 
-.toolbar-minimal-left,
-.toolbar-minimal-right {
+.tbar-left,
+.tbar-right {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
-}
-
-.toolbar-minimal-left {
-  flex: 1;
   min-width: 0;
 }
 
-.toolbar-minimal-right {
+.tbar-right {
   flex-shrink: 0;
 }
 
-/* Minimal bar buttons */
-.toolbar-minimal-btn {
-  width: 32px;
-  height: 32px;
+.tbar-cluster {
   display: flex;
   align-items: center;
-  justify-content: center;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 14px;
-  cursor: pointer;
-  transition: all var(--transition-fast);
+  gap: 2px;
 }
 
-.toolbar-minimal-btn:hover {
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-  border-color: var(--border-default);
-}
-
-.toolbar-minimal-btn.active {
-  background: var(--accent-glow);
-  border-color: var(--accent-primary);
-  color: var(--accent-primary-hover);
-}
-
-/* Divider na minimal bar */
-.toolbar-minimal-divider {
+.tbar-divider {
   width: 1px;
-  height: 18px;
+  height: 20px;
   background: var(--border-default);
   margin: 0 var(--space-xs);
+  flex-shrink: 0;
 }
 
-/* Breadcrumb minimal */
-.toolbar-minimal-breadcrumb {
+/* ─── Marca / projeto ───────────────────────────────────────────── */
+.tbar-brand {
   display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  font-size: var(--font-size-sm);
+  align-items: baseline;
+  gap: 6px;
   min-width: 0;
+  font-size: var(--font-size-sm);
+  margin-left: var(--space-xs);
 }
 
-.toolbar-minimal-breadcrumb .breadcrumb-label {
+.brand-wordmark {
   color: var(--text-tertiary);
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
 }
 
-.toolbar-minimal-breadcrumb .breadcrumb-sep {
+.brand-sep {
   color: var(--text-tertiary);
-  opacity: 0.4;
+  opacity: 0.45;
 }
 
-.toolbar-minimal-breadcrumb .breadcrumb-current {
+.brand-projeto {
   color: var(--text-primary);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  max-width: min(240px, 28vw);
 }
 
-/* Autosave indicator */
-.autosave-indicator {
-  font-size: var(--font-size-xs);
-  color: var(--text-tertiary);
-  white-space: nowrap;
-  margin-right: var(--space-xs);
-  transition: color var(--transition-fast);
+/* ─── Indicador de autosave ─────────────────────────────────────── */
+.autosave-dot {
+  width: 7px;
+  height: 7px;
+  margin-left: var(--space-xs);
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  flex-shrink: 0;
 }
 
-.autosave-indicator.guardado {
-  color: var(--color-success);
+.autosave-dot.guardado {
+  background: var(--color-success);
 }
 
-.autosave-indicator.pendente,
-.autosave-indicator.a-guardar {
-  color: var(--color-warning);
+.autosave-dot.pendente,
+.autosave-dot.a-guardar {
+  background: var(--color-warning);
   animation: pulse-save 1.2s ease-in-out infinite;
 }
 
 @keyframes pulse-save {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
+  50% { opacity: 0.35; }
 }
 
-/* ─── Floating Panel ──────────────────────────────────────────── */
-.toolbar-floating-panel {
-  position: fixed;
-  top: calc(var(--toolbar-height) + var(--space-sm));
-  left: 0;
-  width: var(--panel-width);
-  max-height: calc(100vh - var(--toolbar-height) - var(--space-xl));
-  background: var(--bg-dropdown);
-  border: 1px solid var(--border-default);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), var(--shadow-lg);
-  border-left: none;
-  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
-  box-shadow: var(--shadow-lg);
-  z-index: 102;
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-  transform: translateX(-100%);
-  transition: transform var(--transition-normal), box-shadow var(--transition-normal);
-  pointer-events: none;
-}
-
-.toolbar-floating-panel.is-open {
-  transform: translateX(0);
-  pointer-events: auto;
-  box-shadow: var(--shadow-lg), 4px 0 24px rgba(0, 0, 0, 0.08);
-}
-
-/* ─── Panel Header ────────────────────────────────────────────── */
-.toolbar-floating-panel .panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--space-md) var(--space-lg);
-  border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.toolbar-floating-panel .panel-header-left {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  color: var(--accent-primary);
-}
-
-.toolbar-floating-panel .panel-title {
-  font-size: var(--font-size-md);
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.toolbar-floating-panel .panel-close-btn {
-  width: 28px;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: none;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text-tertiary);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.toolbar-floating-panel .panel-close-btn:hover {
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-  border-color: var(--border-default);
-}
-
-/* ─── Groups ──────────────────────────────────────────────────── */
-.toolbar-floating-panel .panel-group {
-  padding: var(--space-sm) var(--space-lg);
-}
-
-.toolbar-floating-panel .panel-group-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  color: var(--text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  margin-bottom: var(--space-sm);
-  padding-bottom: var(--space-xs);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-/* ─── Tool Buttons within panel ───────────────────────────────── */
-.toolbar-floating-panel .panel-tool-btn {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: var(--font-family);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  text-align: left;
-  margin-bottom: 2px;
-}
-
-.toolbar-floating-panel .panel-tool-btn:hover {
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-  border-color: var(--border-subtle);
-}
-
-.toolbar-floating-panel .panel-tool-btn:active {
-  background: var(--bg-secondary);
-  transform: scale(0.98);
-}
-
-.toolbar-floating-panel .panel-tool-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.toolbar-floating-panel .panel-tool-btn:disabled:hover {
-  background: transparent;
-  border-color: transparent;
-  transform: none;
-}
-
-.toolbar-floating-panel .panel-tool-btn.active {
-  background: var(--accent-glow);
-  border-color: var(--accent-primary);
-  color: var(--accent-primary-hover);
-}
-
-.toolbar-floating-panel .panel-tool-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  font-size: 15px;
-}
-
-.toolbar-floating-panel .panel-tool-label {
-  flex: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* ─── Divider ─────────────────────────────────────────────────── */
-.toolbar-floating-panel .panel-divider {
-  height: 1px;
-  background: var(--border-subtle);
-  margin: 2px var(--space-lg);
-  flex-shrink: 0;
-}
-
-/* ─── Panel Footer ────────────────────────────────────────────── */
-.toolbar-floating-panel .panel-footer {
-  padding: var(--space-sm) var(--space-lg);
-  font-size: var(--font-size-xs);
-  color: var(--text-tertiary);
-  border-top: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-  text-align: center;
-}
-
-/* ─── Responsive ──────────────────────────────────────────────── */
-@media (max-width: 768px) {
-  .toolbar-floating-panel {
-    width: 85vw;
-    max-width: 300px;
+/* ─── Responsivo ────────────────────────────────────────────────── */
+@media (max-width: 900px) {
+  .brand-projeto {
+    max-width: 120px;
   }
-}
-
-/* ─── Light mode refinements ──────────────────────────────────── */
-[data-theme="light"] .toolbar-floating-panel {
-  border-color: var(--border-strong);
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.12);
-}
-
-[data-theme="light"] .toolbar-floating-panel.is-open {
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.12), 4px 0 24px rgba(0, 0, 0, 0.06);
+  .toolbar-minimal {
+    gap: var(--space-sm);
+  }
 }

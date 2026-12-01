@@ -1,22 +1,29 @@
-import React, { useRef, useEffect, useMemo } from "react";
+import React, { useRef } from "react";
 import { api } from "../../api/client";
 import { useToast } from "../Toast/Toast";
 import { useTema } from "../../hooks/ThemeContext";
+import {
+  IconVoltar,
+  IconCarregarDXF,
+  IconPlantaPDF,
+  IconPdfParaDxf,
+  IconExportarPDF,
+  IconExportarDXF,
+  IconExportarPNG,
+  IconVista3D,
+  IconGrelha,
+  IconFiacao,
+  IconSol,
+  IconLua,
+  IconPainel,
+} from "./ToolbarIcons";
 import "./Toolbar.css";
 
-const SAVE_LABELS = {
-  "guardado": "✓ Guardado",
-  "pendente": "● A guardar...",
-  "a-guardar": "● A guardar...",
+const ESTADO_AUTOSAVE = {
+  guardado: "Guardado automaticamente",
+  pendente: "A guardar...",
+  "a-guardar": "A guardar...",
 };
-
-const IconPack = (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-    <line x1="12" y1="8" x2="12" y2="16" />
-    <line x1="8" y1="12" x2="16" y2="12" />
-  </svg>
-);
 
 export default function Toolbar({
   projeto,
@@ -24,15 +31,9 @@ export default function Toolbar({
   onImportarPlantaPDF,
   onPdfToDxf,
   onVoltar,
-  painelEsquerdoAberto,
-  onTogglePainelEsquerdo,
   painelDireitoAberto,
   onTogglePainelDireito,
   autosaveEstado,
-  modoCabo,
-  onToggleModoCabo,
-  modoFitaLed,
-  onToggleModoFitaLed,
   modo3D,
   onToggleModo3D,
   gridVisivel,
@@ -43,7 +44,6 @@ export default function Toolbar({
   onExportarPDF,
 }) {
   const inputRef = useRef(null);
-  const panelRef = useRef(null);
   const toast = useToast();
   const { tema, alternarTema } = useTema();
 
@@ -60,118 +60,56 @@ export default function Toolbar({
     }
   }
 
-  function handleExportar() {
+  function handleExportarDxf() {
     if (!projeto) return;
     window.open(api.exportarDxfUrl(projeto.id), "_blank");
     toast.info("A exportar DXF...");
   }
 
-  // Fechar painel ao clicar fora
-  useEffect(() => {
-    function clickOutside(e) {
-      if (painelEsquerdoAberto && panelRef.current && !panelRef.current.contains(e.target)) {
-        // Ignorar cliques no toggle flutuante e no ☰ da toolbar mínima
-        const toggleBtns = document.querySelectorAll(".toolbar-minimal-hamburger");
-        for (const btn of toggleBtns) {
-          if (btn.contains(e.target)) return;
-        }
-        onTogglePainelEsquerdo?.();
-      }
-    }
-    document.addEventListener("mousedown", clickOutside);
-    return () => document.removeEventListener("mousedown", clickOutside);
-  }, [painelEsquerdoAberto, onTogglePainelEsquerdo]);
-
   return (
-    <>
-      {/* ─── Minimal Top Bar ─────────────────────────────────────── */}
-      <div className="toolbar-minimal">
-        <div className="toolbar-minimal-left">
-          <button
-            className="toolbar-minimal-btn"
-            onClick={onVoltar}
-            title="Voltar aos projetos"
-          >
-            ←
-          </button>
+    <div className="toolbar-minimal">
+      {/* ─── Marca / projeto ─────────────────────────────────────── */}
+      <div className="tbar-left">
+        <button
+          type="button"
+          className="tbtn"
+          onClick={onVoltar}
+          data-tip="Voltar aos projetos"
+          aria-label="Voltar aos projetos"
+        >
+          <IconVoltar />
+        </button>
 
-          <button
-            className={`toolbar-minimal-btn toolbar-minimal-hamburger ${painelEsquerdoAberto ? "active" : ""}`}
-            onClick={onTogglePainelEsquerdo}
-            title="Ferramentas e ficheiros"
-          >
-            {IconPack}
-          </button>
+        <div className="tbar-divider" />
 
-          <div className="toolbar-minimal-divider" />
-
-          <div className="toolbar-minimal-breadcrumb">
-            <span className="breadcrumb-label">Electrilal</span>
-            <span className="breadcrumb-sep">/</span>
-            <span className="breadcrumb-current">{projeto?.nome}</span>
-          </div>
+        <div className="tbar-brand" title={projeto?.nome || "Sem projeto"}>
+          <span className="brand-wordmark">Electrilal</span>
+          <span className="brand-sep">/</span>
+          <span className="brand-projeto">{projeto?.nome || "Sem projeto"}</span>
         </div>
 
-        <div className="toolbar-minimal-right">
-          {autosaveEstado && (
-            <span className={`autosave-indicator ${autosaveEstado}`}>
-              {SAVE_LABELS[autosaveEstado]}
-            </span>
-          )}
-
-          <button
-            className="toolbar-minimal-btn theme-toggle"
-            onClick={alternarTema}
-            title={tema === "dark" ? "Modo Claro" : "Modo Escuro"}
-          >
-            {tema === "dark" ? "☀️" : "🌙"}
-          </button>
-
-          <button
-            className={`toolbar-minimal-btn ${painelDireitoAberto ? "active" : ""}`}
-            onClick={onTogglePainelDireito}
-            title="Painel de propriedades"
-          >
-            ⚙
-          </button>
-        </div>
+        {autosaveEstado && (
+          <span
+            className={`autosave-dot ${autosaveEstado}`}
+            data-tip={ESTADO_AUTOSAVE[autosaveEstado]}
+            aria-label={ESTADO_AUTOSAVE[autosaveEstado]}
+          />
+        )}
       </div>
 
-      {/* ─── Floating Left Panel ─────────────────────────────────── */}
-      <aside
-        ref={panelRef}
-        className={`toolbar-floating-panel ${painelEsquerdoAberto ? "is-open" : ""}`}
-      >
-        {/* Cabeçalho */}
-        <div className="panel-header">
-          <div className="panel-header-left">
-            {IconPack}
-            <span className="panel-title">Ferramentas</span>
-          </div>
-          <button className="panel-close-btn" onClick={onTogglePainelEsquerdo} title="Fechar painel">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
-
-        {/* Grupo: Ficheiros */}
-        <div className="panel-group">
-          <div className="panel-group-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-            </svg>
-            <span>Ficheiros</span>
-          </div>
+      {/* ─── Ações ───────────────────────────────────────────────── */}
+      <div className="tbar-right">
+        {/* Ficheiros: importar */}
+        <div className="tbar-cluster">
           <button
-            className="panel-tool-btn"
-            onClick={() => inputRef.current.click()}
+            type="button"
+            className="tbtn"
             disabled={!projeto}
+            onClick={() => inputRef.current && inputRef.current.click()}
+            data-tip="Carregar planta DXF"
+            aria-label="Carregar planta DXF"
           >
-            <span className="panel-tool-icon">📂</span>
-            <span className="panel-tool-label">Carregar .dxf</span>
+            <IconCarregarDXF />
           </button>
           <input
             type="file"
@@ -181,140 +119,123 @@ export default function Toolbar({
             onChange={handleFileChange}
           />
           <button
-            className="panel-tool-btn"
+            type="button"
+            className="tbtn"
+            disabled={!projeto}
             onClick={onImportarPlantaPDF}
-            disabled={!projeto}
-            title="Importar planta arquitetónica a partir de PDF"
+            data-tip="Importar planta PDF"
+            aria-label="Importar planta PDF"
           >
-            <span className="panel-tool-icon">📄</span>
-            <span className="panel-tool-label">Importar Planta PDF</span>
+            <IconPlantaPDF />
           </button>
           <button
-            className="panel-tool-btn"
+            type="button"
+            className="tbtn"
+            disabled={!projeto}
             onClick={onPdfToDxf}
-            disabled={!projeto}
-            title="Converter páginas de um PDF para DXF"
+            data-tip="PDF para DXF"
+            aria-label="Converter PDF para DXF"
           >
-            <span className="panel-tool-icon">🔄</span>
-            <span className="panel-tool-label">PDF → DXF</span>
+            <IconPdfParaDxf />
           </button>
         </div>
 
-        <div className="panel-divider" />
+        <div className="tbar-divider" />
 
-        {/* Grupo: Ferramentas */}
-        <div className="panel-group">
-          <div className="panel-group-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-            </svg>
-            <span>Ferramentas de Desenho</span>
-          </div>
+        {/* Exportar */}
+        <div className="tbar-cluster">
           <button
-            className={`panel-tool-btn ${modoCabo ? "active" : ""}`}
-            onClick={onToggleModoCabo}
+            type="button"
+            className="tbtn"
             disabled={!projeto}
-            title={modoCabo ? "Sair do modo cabo (Esc)" : "Desenhar cabo entre componentes"}
-          >
-            <span className="panel-tool-icon">🔗</span>
-            <span className="panel-tool-label">{modoCabo ? "Modo Cabo ✓" : "Desenhar Cabo"}</span>
-          </button>
-          <button
-            className={`panel-tool-btn ${modoFitaLed ? "active" : ""}`}
-            onClick={onToggleModoFitaLed}
-            disabled={!projeto}
-            title={modoFitaLed ? "Sair do modo Fita LED (Esc)" : "Desenhar fita de LED (polyline)"}
-          >
-            <span className="panel-tool-icon">💡</span>
-            <span className="panel-tool-label">{modoFitaLed ? "Modo Fita LED ✓" : "Fita de LED"}</span>
-          </button>
-        </div>
-
-        <div className="panel-divider" />
-
-        {/* Grupo: Vista */}
-        <div className="panel-group">
-          <div className="panel-group-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
-            <span>Vista</span>
-          </div>
-          <button
-            className={`panel-tool-btn ${modo3D ? "active" : ""}`}
-            onClick={onToggleModo3D}
-            disabled={!projeto}
-            title="Alternar para visualização 3D"
-          >
-            <span className="panel-tool-icon">👁️</span>
-            <span className="panel-tool-label">{modo3D ? "Vista 2D (Edição)" : "Ver em 3D"}</span>
-          </button>
-          <button
-            className={`panel-tool-btn ${!gridVisivel ? "active" : ""}`}
-            onClick={onToggleGrid}
-            disabled={!projeto}
-            title={gridVisivel ? "Ocultar grelha" : "Mostrar grelha"}
-          >
-            <span className="panel-tool-icon">{gridVisivel ? "▦" : "▢"}</span>
-            <span className="panel-tool-label">Grelha</span>
-          </button>
-          <button
-            className={`panel-tool-btn ${fiacaoVisivel ? "active" : ""}`}
-            onClick={onToggleFiacao}
-            disabled={!projeto || modo3D}
-            title={fiacaoVisivel ? "Ocultar fiação dos eletrodutos" : "Mostrar fiação dos eletrodutos (chicote de condutores)"}
-          >
-            <span className="panel-tool-icon">≡</span>
-            <span className="panel-tool-label">Fiação</span>
-          </button>
-        </div>
-
-        <div className="panel-divider" />
-
-        {/* Grupo: Exportar */}
-        <div className="panel-group">
-          <div className="panel-group-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            <span>Exportar</span>
-          </div>
-          <button
-            className="panel-tool-btn"
-            onClick={handleExportar}
-            disabled={!projeto}
-            title="Exportar projeto em formato DXF"
-          >
-            <span className="panel-tool-icon">💾</span>
-            <span className="panel-tool-label">Exportar DXF</span>
-          </button>
-          <button
-            className="panel-tool-btn panel-tool-btn-pdf"
             onClick={onExportarPDF}
-            disabled={!projeto}
-            title="Gerar folha técnica vectorial em PDF"
+            data-tip="Exportar PDF"
+            aria-label="Exportar PDF"
           >
-            <span className="panel-tool-icon">▤</span>
-            <span className="panel-tool-label">Exportar PDF</span>
+            <IconExportarPDF />
           </button>
           <button
-            className="panel-tool-btn"
-            onClick={onExportarPNG}
-            disabled={!projeto || modo3D}
-            title="Exportar imagem da planta em alta resolução (PNG)"
+            type="button"
+            className="tbtn"
+            disabled={!projeto}
+            onClick={handleExportarDxf}
+            data-tip="Exportar DXF"
+            aria-label="Exportar DXF"
           >
-            <span className="panel-tool-icon">🖼️</span>
-            <span className="panel-tool-label">Exportar PNG</span>
+            <IconExportarDXF />
+          </button>
+          <button
+            type="button"
+            className="tbtn"
+            disabled={!projeto || modo3D}
+            onClick={onExportarPNG}
+            data-tip="Exportar PNG"
+            aria-label="Exportar imagem PNG"
+          >
+            <IconExportarPNG />
           </button>
         </div>
-      {/* Rodapé */}
-        <div className="panel-footer">
-          <span>{projeto?.nome || "Nenhum projeto"}</span>
+
+        <div className="tbar-divider" />
+
+        {/* Vista */}
+        <div className="tbar-cluster">
+          <button
+            type="button"
+            className={`tbtn ${modo3D ? "active" : ""}`}
+            disabled={!projeto}
+            onClick={onToggleModo3D}
+            data-tip={modo3D ? "Voltar à vista 2D" : "Ver em 3D"}
+            aria-label={modo3D ? "Voltar à vista 2D" : "Ver em 3D"}
+          >
+            <IconVista3D />
+          </button>
+          <button
+            type="button"
+            className={`tbtn ${gridVisivel ? "active" : ""}`}
+            disabled={!projeto}
+            onClick={onToggleGrid}
+            data-tip={gridVisivel ? "Ocultar grelha" : "Mostrar grelha"}
+            aria-label={gridVisivel ? "Ocultar grelha" : "Mostrar grelha"}
+          >
+            <IconGrelha />
+          </button>
+          <button
+            type="button"
+            className={`tbtn ${fiacaoVisivel ? "active" : ""}`}
+            disabled={!projeto || modo3D}
+            onClick={onToggleFiacao}
+            data-tip={fiacaoVisivel ? "Ocultar fiação" : "Mostrar fiação"}
+            aria-label={fiacaoVisivel ? "Ocultar fiação dos eletrodutos" : "Mostrar fiação dos eletrodutos"}
+          >
+            <IconFiacao />
+          </button>
         </div>
-      </aside>
-    </>
+
+        <div className="tbar-divider" />
+
+        {/* Utilitários */}
+        <div className="tbar-cluster tbar-cluster-edge">
+          <button
+            type="button"
+            className="tbtn"
+            onClick={alternarTema}
+            data-tip={tema === "dark" ? "Modo claro" : "Modo escuro"}
+            aria-label={tema === "dark" ? "Mudar para o modo claro" : "Mudar para o modo escuro"}
+          >
+            {tema === "dark" ? <IconSol /> : <IconLua />}
+          </button>
+          <button
+            type="button"
+            className={`tbtn ${painelDireitoAberto ? "active" : ""}`}
+            onClick={onTogglePainelDireito}
+            data-tip="Painel de propriedades"
+            aria-label="Abrir ou fechar o painel de propriedades"
+          >
+            <IconPainel />
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
