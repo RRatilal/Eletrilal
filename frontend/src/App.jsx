@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef, useEffect } from "react";
+import React, { useState, useCallback, useRef, useEffect, lazy, Suspense } from "react";
 import Toolbar from "./components/Toolbar/Toolbar";
 import ComponentToolbar from "./components/Toolbar/ComponentToolbar";
 import Canvas from "./components/Canvas/Canvas";
@@ -9,8 +9,9 @@ import BottomToolbar from "./components/BottomToolbar/BottomToolbar";
 import PdfImporter from "./components/PdfImporter/PdfImporter";
 import PdfToDxf from "./components/PdfToDxf/PdfToDxf";
 import ExportPdfModal from "./components/ExportPdf/ExportPdfModal";
-import Canvas3D from "./components/Canvas/Canvas3D";
 import { ToastProvider, useToast } from "./components/Toast/Toast";
+
+const Canvas3D = lazy(() => import("./components/Canvas/Canvas3D"));
 import { ThemeProvider } from "./hooks/ThemeContext";
 import { useProjectManager } from "./hooks/useProjectManager";
 import { useUndoRedo } from "./hooks/useUndoRedo";
@@ -396,7 +397,9 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
       )}
 
       {modo3D ? (
-        <Canvas3D geometria={geometria} componentes={componentes} conexoes={conexoes} circuitos={circuitos} rooms={rooms} onClose={() => setModo3D(false)} />
+        <Suspense fallback={<div className="canvas3d-loading" style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "var(--text-secondary, #9ca3af)" }}>A carregar vista 3D...</div>}>
+          <Canvas3D geometria={geometria} componentes={componentes} conexoes={conexoes} circuitos={circuitos} rooms={rooms} onClose={() => setModo3D(false)} />
+        </Suspense>
       ) : (
         <Canvas
           projectId={projeto.id} geometria={geometria} componentes={componentes} conexoes={conexoes} rooms={rooms}

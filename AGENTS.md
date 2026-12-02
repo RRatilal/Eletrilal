@@ -8,9 +8,9 @@ All UI text and code comments are in **Portuguese (pt-PT)**. Prefer Portuguese f
 
 | Layer | Stack | Location |
 |-------|--------|----------|
-| Backend | FastAPI + SQLAlchemy + SQLite + ezdxf + pdfplumber + shapely | `backend/` |
+| Backend | FastAPI + SQLAlchemy + MySQL + ezdxf + pdfplumber + shapely | `backend/` |
 | Frontend | React 18 + Vite 5 + Fabric.js 6 + Three.js | `frontend/` |
-| Data | SQLite DB + uploads/exports | `data/` (DB), `backend/data/` (uploads/exports) |
+| Data | MySQL DB (`backend/.env`) + uploads/exports | `backend/data/` (uploads/exports) |
 
 - API: `http://127.0.0.1:8000` (Swagger at `/docs`, health at `/api/health`)
 - Frontend dev: `http://127.0.0.1:5173`
@@ -52,12 +52,10 @@ No formal test framework, linter, type checker, or formatter. No TypeScript — 
 
 ## Database
 
-SQLite via SQLAlchemy. Tables auto-created from `models.py` on startup (`Base.metadata.create_all`).
+MySQL via SQLAlchemy + PyMySQL (configurable via `backend/.env`; supports `DATABASE_URL=sqlite:///:memory:` in tests). Tables auto-created from `models.py` on startup via `lifespan` (`init_db()`).
 
-- DB path: `data/projeto.db` (project root, relative to backend parent)
-- WAL mode + `synchronous=NORMAL` enabled on connect
-- Lightweight auto-migrations in `database.py` (`ALTER TABLE ADD COLUMN` + FK indexes) for columns added after initial schema
-- `check_same_thread=False` required for FastAPI multi-threaded requests
+- Lightweight auto-migrations in `database.py` (`ALTER TABLE ADD COLUMN` + FK indexes via `sqlalchemy.inspect`) for columns added after initial schema
+- Legacy SQLite `.db` files can be migrated via `backend/migrate_sqlite_to_mysql.py`
 - Cascading deletes on project deletion
 
 | Table | Key columns | Notes |
