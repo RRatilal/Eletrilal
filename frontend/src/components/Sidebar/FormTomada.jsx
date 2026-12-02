@@ -66,6 +66,7 @@ export default function FormTomada({ data, onChange, onToggleVisibility }) {
         options={[
           { value: "127", label: "127V" },
           { value: "220", label: "220V" },
+          { value: "380", label: "380V" },
         ]}
         onChange={(v) => set("tensao", v)}
       />

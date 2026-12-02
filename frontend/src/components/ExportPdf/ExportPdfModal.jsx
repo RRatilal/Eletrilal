@@ -27,6 +27,8 @@ export default function ExportPdfModal({ projeto, onClose }) {
   const [folha, setFolha] = useState("1");
   const [notas, setNotas] = useState("");
   const [incluirUnifilar, setIncluirUnifilar] = useState(true);
+  const [disjuntorGeral, setDisjuntorGeral] = useState("");
+  const [diferencial, setDiferencial] = useState("");
   const [aGerar, setAGerar] = useState(false);
   const [erro, setErro] = useState(null);
 
@@ -48,7 +50,9 @@ export default function ExportPdfModal({ projeto, onClose }) {
     setAGerar(true);
     setErro(null);
     try {
-      const blob = await api.exportarPdf(projeto.id, {
+      const dg = Number(disjuntorGeral);
+      const dr = Number(diferencial);
+      const payload = {
         formato,
         nome_projeto: nomeProjeto.trim() || projeto.nome,
         autor: autor.trim() || "Electrilal",
@@ -56,7 +60,10 @@ export default function ExportPdfModal({ projeto, onClose }) {
         numero_folha: Math.max(1, Number(folha) || 1),
         notas: notas.trim() || null,
         incluir_unifilar: incluirUnifilar,
-      });
+      };
+      if (disjuntorGeral !== "" && dg > 0) payload.disjuntor_geral_a = dg;
+      if (diferencial !== "" && dr > 0) payload.diferencial_a = dr;
+      const blob = await api.exportarPdf(projeto.id, payload);
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -119,6 +126,32 @@ export default function ExportPdfModal({ projeto, onClose }) {
               <span>N.º da folha</span>
               <input type="number" min="1" step="1" value={folha} onChange={(e) => setFolha(e.target.value)} />
             </label>
+            {incluirUnifilar && (
+              <>
+                <label className="export-pdf-field">
+                  <span>Disjuntor geral (A)</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="Automático"
+                    value={disjuntorGeral}
+                    onChange={(e) => setDisjuntorGeral(e.target.value)}
+                  />
+                </label>
+                <label className="export-pdf-field">
+                  <span>Diferencial (A)</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="Automático"
+                    value={diferencial}
+                    onChange={(e) => setDiferencial(e.target.value)}
+                  />
+                </label>
+              </>
+            )}
           </div>
 
           <div className="export-pdf-scale-box">

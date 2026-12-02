@@ -897,8 +897,10 @@ def gerar_pdf_projeto(caminho_saida, projeto, geometria=None, componentes=None, 
         paginas_diagrama = desenhar_diagrama_unifilar(
             canvas, largura, altura, circuitos, resultados, nome,
             quadros=quadros,
-            disjuntor_geral=config.get("disjuntor_geral_a", 32),
-            diferencial=config.get("diferencial_a", 40),
+            disjuntor_geral=config.get("disjuntor_geral_a"),
+            diferencial=config.get("diferencial_a"),
+            cabo_alimentacao=config.get("cabo_alimentacao"),
+            dps_texto=config.get("dps_texto"),
         )
         if paginas_diagrama and paginas_diagrama > 1:
             # Diagrama ocupou várias páginas: a tabela completa vai para uma

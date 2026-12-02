@@ -4,6 +4,33 @@
  */
 const BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000/api";
 
+export function formatarErroApi(detalhe, fallback) {
+  const detail = detalhe?.detail;
+  if (typeof detail === "string" && detail.trim()) {
+    return detail;
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    const mensagens = detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object") {
+          const campo = Array.isArray(item.loc)
+            ? item.loc.filter((p) => p !== "body").join(".")
+            : "";
+          const msg = item.msg || JSON.stringify(item);
+          return campo ? `${campo}: ${msg}` : msg;
+        }
+        return String(item);
+      })
+      .filter(Boolean);
+    if (mensagens.length > 0) return mensagens.join("; ");
+  }
+  if (detail && typeof detail === "object") {
+    return detail.message || JSON.stringify(detail);
+  }
+  return fallback;
+}
+
 async function request(path, options = {}) {
   const res = await fetch(`${BASE_URL}${path}`, {
     headers: { "Content-Type": "application/json" },
@@ -11,7 +38,7 @@ async function request(path, options = {}) {
   });
   if (!res.ok) {
     const detalhe = await res.json().catch(() => ({}));
-    const erro = new Error(detalhe.detail || `Erro ${res.status} em ${path}`);
+    const erro = new Error(formatarErroApi(detalhe, `Erro ${res.status} em ${path}`));
     erro.status = res.status;
     erro.path = path;
     throw erro;
@@ -45,7 +72,7 @@ export const api = {
     });
     if (!res.ok) {
       const detalhe = await res.json().catch(() => ({}));
-      throw new Error(detalhe.detail || "Erro no upload do DXF.");
+      throw new Error(formatarErroApi(detalhe, "Erro no upload do DXF."));
     }
     return res.json();
   },
@@ -150,7 +177,7 @@ export const api = {
     });
     if (!res.ok) {
       const detalhe = await res.json().catch(() => ({}));
-      throw new Error(detalhe.detail || "Erro ao gerar o PDF.");
+      throw new Error(formatarErroApi(detalhe, "Erro ao gerar o PDF."));
     }
     return res.blob();
   },
@@ -165,7 +192,7 @@ export const api = {
     });
     if (!res.ok) {
       const detalhe = await res.json().catch(() => ({}));
-      throw new Error(detalhe.detail || "Erro ao analisar o PDF.");
+      throw new Error(formatarErroApi(detalhe, "Erro ao analisar o PDF."));
     }
     return res.json();
   },
@@ -180,7 +207,7 @@ export const api = {
     });
     if (!res.ok) {
       const detalhe = await res.json().catch(() => ({}));
-      throw new Error(detalhe.detail || "Erro ao analisar o PDF.");
+      throw new Error(formatarErroApi(detalhe, "Erro ao analisar o PDF."));
     }
     return res.json();
   },
@@ -196,7 +223,7 @@ export const api = {
     });
     if (!res.ok) {
       const detalhe = await res.json().catch(() => ({}));
-      throw new Error(detalhe.detail || "Erro ao converter PDF para DXF.");
+      throw new Error(formatarErroApi(detalhe, "Erro ao converter PDF para DXF."));
     }
     return res;
   },

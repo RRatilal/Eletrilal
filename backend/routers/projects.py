@@ -1,22 +1,36 @@
 """
 Endpoints de CRUD: projetos, componentes, circuitos e conexões.
 """
+import heapq
 import json
 import math
-import heapq
-import threading
-import logging
+import os
+from types import SimpleNamespace
 from typing import List, Union
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from shapely.geometry import Point, shape
+from sqlalchemy import and_, or_
+from sqlalchemy.orm import Session
+
+import models
+import schemas
+from database import get_db
+from dxf_parser import DXFParseError, extrair_geometria
+from electrical import calculator, validator
 
 SQRT_3 = math.sqrt(3.0)
 FASES_REDE = ("L1", "L2", "L3")
 COS_PHI_PADRAO = 0.95
+TENSAO_MONOFASICA_V = 220.0
+TENSAO_TRIFASICA_V = 380.0
 
 
 def fases_por_tipo(circuito):
     """Resolve fases físicas; aceita também combinações legadas como ``L1-L2``."""
     fases = getattr(circuito, "fases", None)
-    tipo = (circuito.fase or "monofasico").lower()
+    tipo = (getattr(circuito, "fase", None) or "monofasico").lower()
     if isinstance(fases, str):
         try:
             fases = json.loads(fases)
@@ -38,10 +52,21 @@ def fases_por_tipo(circuito):
 
 
 def tensao_efetiva_por_tipo(tipo):
+    """Tensão nominal de cálculo (220 V monofásico, 380 V bi/trifásico)."""
+    tipo = (tipo or "monofasico").lower()
+    if tipo in ("trifasico", "bifasico"):
+        return TENSAO_TRIFASICA_V
+    return TENSAO_MONOFASICA_V
+
+
+def numero_fases_por_tipo(tipo):
+    """Número de fases do sistema de cálculo (1, 2 ou 3)."""
     tipo = (tipo or "monofasico").lower()
     if tipo == "trifasico":
-        return SQRT_3 * 380.0
-    return 380.0 if tipo == "bifasico" else 220.0
+        return 3
+    if tipo == "bifasico":
+        return 2
+    return 1
 
 
 def tipo_por_fases(circuito):
@@ -102,7 +127,7 @@ def balancear_por_fase(circuitos, resultados, quadros=None):
             p = float(resultado.get("potencia_total_w", 0) or 0)
             for fase, valor in distribuir_potencia_por_fase(p, circuito).items():
                 potencia[fase] += valor
-        correntes = {fase: potencia[fase] / (220.0 * COS_PHI_PADRAO) for fase in FASES_REDE}
+        correntes = {fase: potencia[fase] / (TENSAO_MONOFASICA_V * COS_PHI_PADRAO) for fase in FASES_REDE}
         media = sum(correntes.values()) / 3.0
         maxima = max(correntes.values()) if correntes else 0.0
         desequilibrio = ((maxima - media) / media * 100.0) if media > 0 else 0.0
@@ -111,26 +136,22 @@ def balancear_por_fase(circuitos, resultados, quadros=None):
         nome = getattr(quadro, "rotulo", None) if quadro else "Sem quadro atribuído"
         saida.append({"quadro_id": quadro_id, "quadro_nome": nome or "Quadro", "potencias_w": {k: round(v, 2) for k, v in potencia.items()}, "correntes_a": {k: round(v, 2) for k, v in correntes.items()}, "corrente_media_a": round(media, 2), "corrente_maxima_a": round(maxima, 2), "desequilibrio_pct": round(desequilibrio, 2), "nivel": nivel})
     return saida
-from pydantic import BaseModel
-import os
-import time
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
-from sqlalchemy import or_, and_
-from sqlalchemy.orm import Session, selectinload
-
-import models
-import schemas
-from database import get_db, SessionLocal
-from electrical import calculator, validator
-
-# Shapely para geolocalização de componentes dentro de divisões
-from shapely.geometry import Point, shape
 
 
 # ─── Constantes para Divisão Automática de Circuitos ────────────────────────
-LIMIAR_CARGA_EXCLUSIVA_W = 2200    # ~10A @ 220V — cargas acima viram TUE
+LIMIAR_CARGA_EXCLUSIVA_W = 2200    # ~10A — cargas acima viram TUE
 LIMIAR_BIFASICO_SUGERIDO_W = 5000  # cargas muito altas sugerem bifásico
 PALAVRAS_AREA_MOLHADA = ["cozinha", "w.c", "wc", "lavab", "lavandaria", "varanda", "banho"]
+
+
+def _eh_lampada(tipo: str) -> bool:
+    t = (tipo or "").lower()
+    return t.startswith("lampada") or any(x in t for x in ("spot", "arandela", "tubular", "led", "pendente"))
+
+
+def _eh_tomada(tipo: str) -> bool:
+    t = (tipo or "").lower()
+    return t.startswith("tomada") or "tug" in t
 
 
 def _area_da_divisao(nome_divisao: str) -> str:
@@ -173,74 +194,52 @@ def _distribuir_em_circuitos(componentes: list, potencia_max_por_circuito: float
     return grupos
 
 
-# ─── Dimensioning Cache (simple LRU) ──────────────────────────────────────
-_DIM_CACHE: dict = {}
-_DIM_CACHE_MAX = 20
-_DIM_CACHE_TTL_S = 300  # 5 minutes
-_DIM_CACHE_LOCK = threading.Lock()
-
-def _get_cached_dim(circuit_id: int):
-    """Return cached result or None."""
-    with _DIM_CACHE_LOCK:
-        entry = _DIM_CACHE.get(circuit_id)
-        if entry and (time.time() - entry["ts"]) < _DIM_CACHE_TTL_S:
-            return entry["result"]
-        return None
-
-def _set_cached_dim(circuit_id: int, result: dict):
-    with _DIM_CACHE_LOCK:
-        _DIM_CACHE[circuit_id] = {"result": result, "ts": time.time()}
-        if len(_DIM_CACHE) > _DIM_CACHE_MAX:
-            oldest = min(_DIM_CACHE.keys(), key=lambda k: _DIM_CACHE[k]["ts"])
-            del _DIM_CACHE[oldest]
-
-
-def _dimensioning_background(circuit_id: int, db_session_factory):
+def _compute_dimensioning(
+    circuito,
+    db,
+    persistir=True,
+    commit=True,
+    componentes=None,
+    todos_componentes=None,
+    conexoes=None,
+):
     """
-    Background task to pre-compute and cache dimensioning for large projects.
-    """
-    logger = logging.getLogger("uvicorn.error")
-    db = db_session_factory()
-    try:
-        circuito = db.query(models.Circuit).filter(models.Circuit.id == circuit_id).first()
-        if not circuito:
-            return
-        resultado = _compute_dimensioning(circuito, db)
-        _set_cached_dim(circuit_id, resultado)
-    except Exception as e:
-        logger.error(f"Erro no dimensionamento em background para circuito {circuit_id}: {str(e)}")
-    finally:
-        db.close()
-
-
-def _compute_dimensioning(circuito, db, persistir=True):
-    """
-    Central dimensioning logic — uses IEC 60364 calculateCircuit.
+    Central dimensioning logic — uses RTIEBT / IEC 60364 calculateCircuit.
     Returns a dict compatible with the /circuits/{id}/dimensionamento endpoint.
     """
-    # Load circuit components directly (avoid N+1 by batching at call site where possible)
-    componentes = db.query(models.Component).filter(
-        models.Component.circuit_id == circuito.id
-    ).all()
+    if componentes is None:
+        componentes = db.query(models.Component).filter(
+            models.Component.circuit_id == circuito.id
+        ).all()
     potencia_total = sum((c.potencia_w or 0.0) for c in componentes)
 
     comprimento_m = calcular_comprimento_max_circuito(
-        circuito.project_id, circuito.id, db
+        circuito.project_id,
+        circuito.id,
+        db,
+        todos_componentes=todos_componentes,
+        conexoes=conexoes,
+        circ=circuito,
     )
     agrupados = calcular_circuitos_agrupados(
-        circuito.project_id, circuito.id, db
+        circuito.project_id,
+        circuito.id,
+        db,
+        todos_componentes=todos_componentes,
+        conexoes=conexoes,
     )
 
-    temp = getattr(circuito, 'temperatura_c', None)
+    temp = getattr(circuito, "temperatura_c", None)
     temperatura = temp if temp is not None else 30.0
 
     fase = tipo_por_fases(circuito)
     voltage_V = tensao_efetiva_por_tipo(fase)
+    num_fases = numero_fases_por_tipo(fase)
 
     circuitType = _detect_circuit_type(componentes)
 
     # Usar queda de tensão máxima personalizada do circuito, se definida
-    queda_max = getattr(circuito, 'queda_tensao_max_pct', None)
+    queda_max = getattr(circuito, "queda_tensao_max_pct", None)
 
     resultado = calculator.calculateCircuit(
         power_W=potencia_total,
@@ -250,12 +249,14 @@ def _compute_dimensioning(circuito, db, persistir=True):
         temperature_C=temperatura,
         grouping_factor=agrupados,
         queda_tensao_max_pct=queda_max if queda_max and queda_max > 0 else None,
+        phases=num_fases,
     )
 
     if persistir:
         circuito.disjuntor_amperagem = resultado.breaker_A
         circuito.cabo_bitola_mm2 = resultado.cableSection_mm2
-        db.commit()
+        if commit:
+            db.commit()
 
     validacao = validator.validar_potencia_circuito(potencia_total)
 
@@ -271,13 +272,14 @@ def _compute_dimensioning(circuito, db, persistir=True):
         "queda_tensao_pct": resultado.voltageDrop_percentage,
         "fase": fase,
         "fases": fases_por_tipo(circuito),
+        "circuitType": circuitType,
         "fca": fca_val,
         "fct": fct_val,
         "comprimento_m": round(comprimento_m, 2),
         "avisos": resultado.warnings,
     }
 
-    todos_avisos = list(set(validacao.avisos + resultado.warnings))
+    todos_avisos = list(dict.fromkeys(validacao.avisos + resultado.warnings))
 
     return {
         "circuito_id": circuito.id,
@@ -288,17 +290,22 @@ def _compute_dimensioning(circuito, db, persistir=True):
 
 def _compute_dimensioning_readonly(circuito, db):
     """Calcula um circuito para relatórios sem alterar nem confirmar a BD."""
-    return _compute_dimensioning(circuito, db, persistir=False)
+    return _compute_dimensioning(circuito, db, persistir=False, commit=False)
 
 
 def _detect_circuit_type(componentes):
-    """Detect IEC circuit type from component names."""
-    for comp in componentes:
-        tipo = (comp.tipo or "").lower()
-        if any(x in tipo for x in ["lampada", "spot", "arandela", "tubular", "led", "pendente"]):
-            return "lighting"
-        elif any(x in tipo for x in ["tomada", "tug"]):
-            return "sockets"
+    """Deteta o tipo de circuito de forma conservadora mesmo em circuitos mistos.
+
+    Se houver qualquer tomada, aplica os mínimos de tomadas (2,5 mm² / 16 A);
+    senão, se houver iluminação (mesmo com interruptores no mesmo circuito),
+    devolve ``lighting``; caso contrário ``specific``.
+    """
+    tem_tomada = any(_eh_tomada(comp.tipo) for comp in componentes)
+    if tem_tomada:
+        return "sockets"
+    tem_lampada = any(_eh_lampada(comp.tipo) for comp in componentes)
+    if tem_lampada:
+        return "lighting"
     return "specific"
 
 router = APIRouter(tags=["projects"])
@@ -333,8 +340,6 @@ def obter_geometria(project_id: int, db: Session = Depends(get_db)):
     Retorna a geometria DXF do projeto re-processada a partir do ficheiro original.
     Isto permite que a planta persista mesmo após limpar o autosave/browser.
     """
-    from dxf_parser import extrair_geometria, DXFParseError
-
     projeto = db.query(models.Project).filter(models.Project.id == project_id).first()
     if not projeto:
         raise HTTPException(status_code=404, detail="Projeto não encontrado.")
@@ -417,17 +422,19 @@ def apagar_room(room_id: int, db: Session = Depends(get_db)):
 # ---------- Circuits ----------
 @router.post("/projects/{project_id}/circuits", response_model=schemas.CircuitOut)
 def criar_circuito(project_id: int, payload: schemas.CircuitCreate, db: Session = Depends(get_db)):
+    projeto = db.query(models.Project).filter(models.Project.id == project_id).first()
+    if not projeto:
+        raise HTTPException(status_code=404, detail="Projeto não encontrado.")
     if not payload.quadro_id:
         raise HTTPException(status_code=422, detail="Todo circuito deve estar associado a um quadro.")
-    if payload.quadro_id:
-        quadro = db.query(models.Component).filter(
-            models.Component.id == payload.quadro_id,
-            models.Component.project_id == project_id,
-            models.Component.tipo.in_(("quadro", "quadro_parcial")),
-        ).first()
-        if not quadro:
-            raise HTTPException(status_code=422, detail="Quadro inválido para este projeto.")
-        validar_fase_do_circuito(payload, quadro)
+    quadro = db.query(models.Component).filter(
+        models.Component.id == payload.quadro_id,
+        models.Component.project_id == project_id,
+        models.Component.tipo.in_(("quadro", "quadro_parcial")),
+    ).first()
+    if not quadro:
+        raise HTTPException(status_code=422, detail="Quadro inválido para este projeto.")
+    validar_fase_do_circuito(payload, quadro)
     circuito = models.Circuit(project_id=project_id, **payload.model_dump())
     db.add(circuito)
     db.commit()
@@ -448,17 +455,17 @@ def atualizar_circuito(circuit_id: int, payload: schemas.CircuitUpdate, db: Sess
     dados = payload.model_dump(exclude_unset=True)
     quadro_id = dados.get("quadro_id", circuito.quadro_id)
     fase = dados.get("fase", circuito.fase)
+    fases = dados.get("fases", circuito.fases)
     if not quadro_id:
         raise HTTPException(status_code=422, detail="Todo circuito deve estar associado a um quadro.")
-    if quadro_id:
-        quadro = db.query(models.Component).filter(
-            models.Component.id == quadro_id,
-            models.Component.project_id == circuito.project_id,
-            models.Component.tipo.in_(("quadro", "quadro_parcial")),
-        ).first()
-        if not quadro:
-            raise HTTPException(status_code=422, detail="Quadro inválido para este projeto.")
-        validar_fase_do_circuito(type("CircuitoPayload", (), {"fase": fase})(), quadro)
+    quadro = db.query(models.Component).filter(
+        models.Component.id == quadro_id,
+        models.Component.project_id == circuito.project_id,
+        models.Component.tipo.in_(("quadro", "quadro_parcial")),
+    ).first()
+    if not quadro:
+        raise HTTPException(status_code=422, detail="Quadro inválido para este projeto.")
+    validar_fase_do_circuito(SimpleNamespace(fase=fase, fases=fases), quadro)
     for campo, valor in dados.items():
         setattr(circuito, campo, valor)
     db.commit()
@@ -466,141 +473,92 @@ def atualizar_circuito(circuit_id: int, payload: schemas.CircuitUpdate, db: Sess
     return circuito
 
 
+def _parse_bloqueados(raw) -> list:
+    if isinstance(raw, list):
+        return [str(x) for x in raw if x is not None]
+    if isinstance(raw, str) and raw.strip():
+        try:
+            dados = json.loads(raw)
+            if isinstance(dados, list):
+                return [str(x) for x in dados if x is not None]
+        except Exception:
+            return []
+    return []
 
-def calcular_comprimento_max_circuito(
-    project_id: int, circuit_id: int, db: Session,
-    todos_componentes: list = None, conexoes: list = None
-) -> float:
-    """Calcula o comprimento máximo de fiação do QDF até qualquer componente do circuito usando o grafo de conexões."""
 
-    # 1. Encontra todos os componentes do projeto
-    if todos_componentes is None:
-        todos_componentes = db.query(models.Component).filter(models.Component.project_id == project_id).all()
-    comp_map = {c.id: c for c in todos_componentes}
-    
-    # Encontra todos os quadros do projeto (tipo == "quadro" ou "quadro_parcial")
-    quadros = [c for c in todos_componentes if c.tipo in ("quadro", "quadro_parcial")]
-    if not quadros:
-        return 15.0  # Sem quadro: usa comprimento padrão de 15m
-        
-    # 2. Carrega todas as conexões do projeto
-    if conexoes is None:
-        conexoes = db.query(models.Connection).filter(models.Connection.project_id == project_id).all()
-    
-    circ = db.query(models.Circuit).filter(models.Circuit.id == circuit_id).first()
-    circ_nome = circ.nome if circ else ""
-    circ_id_str = str(circuit_id)
+def _circuito_esta_bloqueado(circuit_id: int, circ_nome: str, bloqueados: list, ids_existentes_str: set) -> bool:
+    """Verifica se um circuito está bloqueado no conduto sem colidir nome '1' com id 1."""
+    if str(circuit_id) in bloqueados:
+        return True
+    if circ_nome and circ_nome in bloqueados:
+        # Só trata o valor como nome legado se não corresponder a um ID numérico de circuito.
+        if circ_nome not in ids_existentes_str and not circ_nome.isdigit():
+            return True
+    return False
 
-    # Constrói o grafo: adj[n] = [(vizinho, peso_distancia)]
-    adj = {c.id: [] for c in todos_componentes}
-    for conn in conexoes:
-        if conn.origem_id in comp_map and conn.destino_id in comp_map:
-            # Verificar se este conduto bloqueia a passagem deste circuito
-            bloqueados = []
-            if conn.circuitos_bloqueados:
-                try:
-                    bloqueados = json.loads(conn.circuitos_bloqueados)
-                except Exception:
-                    bloqueados = []
-            if circ_id_str in bloqueados or (circ_nome and circ_nome in bloqueados):
-                continue
 
-            c1 = comp_map[conn.origem_id]
-            c2 = comp_map[conn.destino_id]
-            x1, y1 = c1.x or 0.0, c1.y or 0.0
-            x2, y2 = c2.x or 0.0, c2.y or 0.0
-            dist = math.sqrt((x1 - x2)**2 + (y1 - y2)**2)
-            adj[conn.origem_id].append((conn.destino_id, dist))
-            adj[conn.destino_id].append((conn.origem_id, dist))
-            
-    # 3. Dijkstra multi-origem a partir de todos os quadros detetados
-    distancias = {c.id: float('inf') for c in todos_componentes}
-    queue = []
-    for q in quadros:
-        distancias[q.id] = 0.0
-        heapq.heappush(queue, (0.0, q.id))
-    
-    while queue:
-        dist_atual, u = heapq.heappop(queue)
-        if dist_atual > distancias[u]:
+def _normalizar_circuitos_bloqueados(project_id: int, lista: list, db: Session) -> list:
+    """Converte identificadores de bloqueio para IDs canónicos (string) do projeto."""
+    if not lista:
+        return []
+    circuitos = db.query(models.Circuit).filter(models.Circuit.project_id == project_id).all()
+    por_id = {str(c.id): str(c.id) for c in circuitos}
+    por_nome = {}
+    nomes_ambiguos = set()
+    for c in circuitos:
+        if c.nome:
+            if c.nome in por_nome:
+                nomes_ambiguos.add(c.nome)
+            else:
+                por_nome[c.nome] = str(c.id)
+
+    resultado = []
+    for item in lista:
+        chave = str(item).strip()
+        if not chave:
             continue
-        for v, peso in adj.get(u, []):
-            nova_dist = dist_atual + peso
-            if nova_dist < distancias[v]:
-                distancias[v] = nova_dist
-                heapq.heappush(queue, (nova_dist, v))
-                
-    # 4. A maior distância calculada (Dijkstra ou Euclidiana de fallback)
-    comps_do_circuito = [c for c in todos_componentes if c.circuit_id == circuit_id]
-    if not comps_do_circuito:
-        return 10.0
-        
-    max_dist = 0.0
-    for comp in comps_do_circuito:
-        d = distancias[comp.id]
-        if d == float('inf'):
-            # Fallback: calcula distância euclidiana ao quadro mais próximo
-            min_eucl = float('inf')
-            for q in quadros:
-                qx, qy = q.x or 0.0, q.y or 0.0
-                cx, cy = comp.x or 0.0, comp.y or 0.0
-                dist_dir = math.sqrt((cx - qx)**2 + (cy - qy)**2)
-                if dist_dir < min_eucl:
-                    min_eucl = dist_dir
-            d = min_eucl if min_eucl != float('inf') else 15.0
-            
-        if d > max_dist:
-            max_dist = d
-            
-    # Limiar físico mínimo (não ter cabos virtuais de 0 metros na parede)
-    return max(max_dist, 2.0)
+        if chave in por_id:
+            canonico = por_id[chave]
+        elif chave in por_nome and chave not in nomes_ambiguos:
+            canonico = por_nome[chave]
+        else:
+            canonico = chave
+        if canonico not in resultado:
+            resultado.append(canonico)
+    return resultado
 
 
-def calcular_caminho_circuito(project_id: int, circuit_id: int, db: Session) -> set:
-    """
-    Devolve o conjunto de connection_id que fazem parte do caminho mais curto
-    (Dijkstra) do(s) quadro(s) até QUALQUER componente deste circuito.
-    Reaproveita a mesma lógica de grafo/bloqueio de calcular_comprimento_max_circuito.
-    """
-    todos_componentes = db.query(models.Component).filter(models.Component.project_id == project_id).all()
+def _construir_grafo_projeto(
+    todos_componentes: list,
+    conexoes: list,
+    circuit_id: int = None,
+    circ_nome: str = "",
+    ids_existentes_str: set = None,
+) -> dict:
+    """Constrói lista de adjacência {comp_id: [(vizinho_id, dist_m, conn_id)]}."""
     comp_map = {c.id: c for c in todos_componentes}
-
-    quadros = [c for c in todos_componentes if c.tipo in ("quadro", "quadro_parcial")]
-    if not quadros:
-        return set()
-
-    conexoes = db.query(models.Connection).filter(models.Connection.project_id == project_id).all()
-
-    circ = db.query(models.Circuit).filter(models.Circuit.id == circuit_id).first()
-    circ_nome = circ.nome if circ else ""
-    circ_id_str = str(circuit_id)
-
-    # adj[n] = [(vizinho, peso, connection_id)]
+    ids_existentes_str = ids_existentes_str or set()
     adj = {c.id: [] for c in todos_componentes}
     for conn in conexoes:
-        if conn.origem_id in comp_map and conn.destino_id in comp_map:
-            bloqueados = []
-            if conn.circuitos_bloqueados:
-                try:
-                    bloqueados = json.loads(conn.circuitos_bloqueados)
-                except Exception:
-                    bloqueados = []
-            if circ_id_str in bloqueados or (circ_nome and circ_nome in bloqueados):
+        if conn.origem_id not in comp_map or conn.destino_id not in comp_map:
+            continue
+        if circuit_id is not None:
+            bloqueados = _parse_bloqueados(conn.circuitos_bloqueados)
+            if _circuito_esta_bloqueado(circuit_id, circ_nome, bloqueados, ids_existentes_str):
                 continue
+        c1 = comp_map[conn.origem_id]
+        c2 = comp_map[conn.destino_id]
+        dist = math.sqrt(((c1.x or 0.0) - (c2.x or 0.0)) ** 2 + ((c1.y or 0.0) - (c2.y or 0.0)) ** 2)
+        adj[conn.origem_id].append((conn.destino_id, dist, conn.id))
+        adj[conn.destino_id].append((conn.origem_id, dist, conn.id))
+    return adj
 
-            c1 = comp_map[conn.origem_id]
-            c2 = comp_map[conn.destino_id]
-            x1, y1 = c1.x or 0.0, c1.y or 0.0
-            x2, y2 = c2.x or 0.0, c2.y or 0.0
-            dist = math.sqrt((x1 - x2) ** 2 + (y1 - y2) ** 2)
-            adj[conn.origem_id].append((conn.destino_id, dist, conn.id))
-            adj[conn.destino_id].append((conn.origem_id, dist, conn.id))
 
-    # Dijkstra multi-origem a partir de todos os quadros, guardando os
-    # predecessores para reconstruir o caminho (não só a distância).
-    distancias = {c.id: float('inf') for c in todos_componentes}
-    predecessor_edge = {c.id: None for c in todos_componentes}  # comp_id -> connection_id usado para chegar
-    predecessor_node = {c.id: None for c in todos_componentes}  # comp_id -> nó anterior no caminho
+def _dijkstra_multi_origem(todos_componentes: list, quadros: list, adj: dict):
+    """Executa Dijkstra multi-origem a partir de todos os quadros."""
+    distancias = {c.id: float("inf") for c in todos_componentes}
+    predecessor_node = {c.id: None for c in todos_componentes}
+    predecessor_edge = {c.id: None for c in todos_componentes}
     queue = []
     for q in quadros:
         distancias[q.id] = 0.0
@@ -618,8 +576,96 @@ def calcular_caminho_circuito(project_id: int, circuit_id: int, db: Session) -> 
                 predecessor_edge[v] = conn_id
                 heapq.heappush(queue, (nova_dist, v))
 
-    comps_do_circuito = [c for c in todos_componentes if c.circuit_id == circuit_id]
+    return distancias, predecessor_node, predecessor_edge
 
+
+def _carregar_ids_circuitos_str(project_id: int, db: Session) -> set:
+    rows = db.query(models.Circuit.id).filter(models.Circuit.project_id == project_id).all()
+    return {str(r[0]) for r in rows}
+
+
+def calcular_comprimento_max_circuito(
+    project_id: int,
+    circuit_id: int,
+    db: Session,
+    todos_componentes: list = None,
+    conexoes: list = None,
+    circ=None,
+    ids_existentes_str: set = None,
+) -> float:
+    """Calcula o comprimento máximo de fiação do QDF até qualquer componente do circuito usando o grafo de conexões."""
+    if todos_componentes is None:
+        todos_componentes = db.query(models.Component).filter(models.Component.project_id == project_id).all()
+
+    quadros = [c for c in todos_componentes if c.tipo in ("quadro", "quadro_parcial")]
+    if not quadros:
+        return 15.0  # Sem quadro: usa comprimento padrão de 15m
+
+    if conexoes is None:
+        conexoes = db.query(models.Connection).filter(models.Connection.project_id == project_id).all()
+
+    if circ is None:
+        circ = db.query(models.Circuit).filter(models.Circuit.id == circuit_id).first()
+    circ_nome = circ.nome if circ else ""
+    if ids_existentes_str is None:
+        ids_existentes_str = _carregar_ids_circuitos_str(project_id, db)
+
+    adj = _construir_grafo_projeto(todos_componentes, conexoes, circuit_id, circ_nome, ids_existentes_str)
+    distancias, _, _ = _dijkstra_multi_origem(todos_componentes, quadros, adj)
+
+    comps_do_circuito = [c for c in todos_componentes if c.circuit_id == circuit_id]
+    if not comps_do_circuito:
+        return 10.0
+
+    max_dist = 0.0
+    for comp in comps_do_circuito:
+        d = distancias[comp.id]
+        if d == float("inf"):
+            min_eucl = min(
+                (math.sqrt(((comp.x or 0.0) - (q.x or 0.0)) ** 2 + ((comp.y or 0.0) - (q.y or 0.0)) ** 2) for q in quadros),
+                default=15.0,
+            )
+            d = min_eucl
+        if d > max_dist:
+            max_dist = d
+
+    # Limiar físico mínimo (não ter cabos virtuais de 0 metros na parede)
+    return max(max_dist, 2.0)
+
+
+def calcular_caminho_circuito(
+    project_id: int,
+    circuit_id: int,
+    db: Session,
+    todos_componentes: list = None,
+    conexoes: list = None,
+    circ=None,
+    ids_existentes_str: set = None,
+) -> set:
+    """
+    Devolve o conjunto de connection_id que fazem parte do caminho mais curto
+    (Dijkstra) do(s) quadro(s) até QUALQUER componente deste circuito.
+    """
+    if todos_componentes is None:
+        todos_componentes = db.query(models.Component).filter(models.Component.project_id == project_id).all()
+
+    quadros = [c for c in todos_componentes if c.tipo in ("quadro", "quadro_parcial")]
+    if not quadros:
+        return set()
+
+    if conexoes is None:
+        conexoes = db.query(models.Connection).filter(models.Connection.project_id == project_id).all()
+
+    if circ is None:
+        circ = db.query(models.Circuit).filter(models.Circuit.id == circuit_id).first()
+    circ_nome = circ.nome if circ else ""
+    if ids_existentes_str is None:
+        ids_existentes_str = _carregar_ids_circuitos_str(project_id, db)
+
+    adj = _construir_grafo_projeto(todos_componentes, conexoes, circuit_id, circ_nome, ids_existentes_str)
+    _, predecessor_node, predecessor_edge = _dijkstra_multi_origem(todos_componentes, quadros, adj)
+
+    comps_do_circuito = [c for c in todos_componentes if c.circuit_id == circuit_id]
     connection_ids_usados = set()
     for comp in comps_do_circuito:
         atual = comp.id
@@ -632,47 +678,30 @@ def calcular_caminho_circuito(project_id: int, circuit_id: int, db: Session) -> 
     return connection_ids_usados
 
 
-def _arvore_fisica_canonica(project_id: int, db: Session) -> dict:
+def _arvore_fisica_canonica(
+    project_id: int,
+    db: Session,
+    todos_componentes: list = None,
+    conexoes: list = None,
+) -> dict:
     """
     Constrói UMA árvore de caminho mais curto (Dijkstra) a partir do(s)
     quadro(s), ignorando circuitos_bloqueados — usada só para decidir onde
     a fiação muda de composição, não para o cálculo elétrico em si.
     Devolve {component_id: connection_id_do_pai}.
     """
-    todos_componentes = db.query(models.Component).filter(models.Component.project_id == project_id).all()
-    comp_map = {c.id: c for c in todos_componentes}
+    if todos_componentes is None:
+        todos_componentes = db.query(models.Component).filter(models.Component.project_id == project_id).all()
     quadros = [c for c in todos_componentes if c.tipo in ("quadro", "quadro_parcial")]
     if not quadros:
         return {}
 
-    conexoes = db.query(models.Connection).filter(models.Connection.project_id == project_id).all()
-    adj = {c.id: [] for c in todos_componentes}
-    for conn in conexoes:
-        if conn.origem_id in comp_map and conn.destino_id in comp_map:
-            c1, c2 = comp_map[conn.origem_id], comp_map[conn.destino_id]
-            dist = math.sqrt(((c1.x or 0) - (c2.x or 0)) ** 2 + ((c1.y or 0) - (c2.y or 0)) ** 2)
-            adj[conn.origem_id].append((conn.destino_id, dist, conn.id))
-            adj[conn.destino_id].append((conn.origem_id, dist, conn.id))
+    if conexoes is None:
+        conexoes = db.query(models.Connection).filter(models.Connection.project_id == project_id).all()
 
-    distancias = {c.id: float('inf') for c in todos_componentes}
-    pai_edge = {}
-    queue = []
-    for q in quadros:
-        distancias[q.id] = 0.0
-        heapq.heappush(queue, (0.0, q.id))
-
-    while queue:
-        dist_atual, u = heapq.heappop(queue)
-        if dist_atual > distancias[u]:
-            continue
-        for v, peso, conn_id in adj.get(u, []):
-            nova_dist = dist_atual + peso
-            if nova_dist < distancias[v]:
-                distancias[v] = nova_dist
-                pai_edge[v] = conn_id
-                heapq.heappush(queue, (nova_dist, v))
-
-    return pai_edge
+    adj = _construir_grafo_projeto(todos_componentes, conexoes)
+    _, _, predecessor_edge = _dijkstra_multi_origem(todos_componentes, quadros, adj)
+    return {comp_id: edge_id for comp_id, edge_id in predecessor_edge.items() if edge_id is not None}
 
 
 @router.get("/projects/{project_id}/eletrodutos/fiacao")
@@ -688,13 +717,23 @@ def obter_fiacao_eletrodutos(project_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Projeto não encontrado.")
 
     circuitos = db.query(models.Circuit).filter(models.Circuit.project_id == project_id).all()
+    todos_componentes = db.query(models.Component).filter(models.Component.project_id == project_id).all()
     conexoes = db.query(models.Connection).filter(models.Connection.project_id == project_id).all()
+    ids_existentes_str = {str(c.id) for c in circuitos}
 
     # connection_id -> lista de circuitos que passam por ali
     fiacao_por_conexao = {conn.id: [] for conn in conexoes}
 
     for circuito in circuitos:
-        connection_ids = calcular_caminho_circuito(project_id, circuito.id, db)
+        connection_ids = calcular_caminho_circuito(
+            project_id,
+            circuito.id,
+            db,
+            todos_componentes=todos_componentes,
+            conexoes=conexoes,
+            circ=circuito,
+            ids_existentes_str=ids_existentes_str,
+        )
         for conn_id in connection_ids:
             if conn_id in fiacao_por_conexao:
                 fiacao_por_conexao[conn_id].append({
@@ -718,7 +757,7 @@ def obter_fiacao_eletrodutos(project_id: int, db: Session = Depends(get_db)):
 
     # Decide onde rotular: só onde a composição do chicote muda face ao troço
     # "pai" na árvore física canónica (ignorando bloqueios).
-    pai_edge = _arvore_fisica_canonica(project_id, db)
+    pai_edge = _arvore_fisica_canonica(project_id, db, todos_componentes=todos_componentes, conexoes=conexoes)
 
     # connection_id -> assinatura (tupla ordenada de circuit_id)
     assinatura = {
@@ -726,7 +765,7 @@ def obter_fiacao_eletrodutos(project_id: int, db: Session = Depends(get_db)):
         for conn in conexoes
     }
 
-    comp_map = {c.id: c for c in db.query(models.Component).filter(models.Component.project_id == project_id).all()}
+    comp_map = {c.id: c for c in todos_componentes}
 
     for item in resultado:
         conn_id = item["connection_id"]
@@ -735,18 +774,11 @@ def obter_fiacao_eletrodutos(project_id: int, db: Session = Depends(get_db)):
 
         # Determina qual extremo é o "filho" nesta ligação (o nó alcançado
         # através dela na árvore canónica) e qual é o "pai".
-        no_filho = None
         no_pai = None
         if destino_comp and pai_edge.get(destino_comp.id) == conn_id:
-            no_filho = destino_comp
             no_pai = origem_comp
         elif origem_comp and pai_edge.get(origem_comp.id) == conn_id:
-            no_filho = origem_comp
             no_pai = destino_comp
-        else:
-            # Ligação fora da árvore canónica (ex.: dois quadros) — trata como primeiro troço.
-            no_filho = destino_comp or origem_comp
-            no_pai = None
 
         # A ligação "pai" é a que liga o nó pai ao seu próprio pai (a montante).
         conn_pai_id = pai_edge.get(no_pai.id) if no_pai else None
@@ -792,62 +824,20 @@ def calcular_circuitos_agrupados(
     return 1
 
 
-# Número de componentes/conexões acima do qual o cálculo é feito em background
-_LIMITE_BACKGROUND_COMPONENTES = 50
-_LIMITE_BACKGROUND_CONEXOES = 100
-
-
 @router.post("/circuits/{circuit_id}/dimensionamento")
 def dimensionar_circuito_endpoint(
     circuit_id: int,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     """
     Calcula corrente, disjuntor e bitola de cabo com base nos componentes
     do circuito, agrupamento e queda de tensão.
-
-    Para projetos pequenos (< 50 componentes e < 100 conexões), o cálculo
-    é síncrono e retorna imediatamente.
-    Para projetos maiores, o resultado é servido de cache se disponível,
-    e um BackgroundTask é agendado para pré-calcular o resultado seguinte.
     """
     circuito = db.query(models.Circuit).filter(models.Circuit.id == circuit_id).first()
     if not circuito:
         raise HTTPException(status_code=404, detail="Circuito não encontrado.")
 
-    # Verificar tamanho do projeto
-    total_componentes = db.query(models.Component).filter(
-        models.Component.project_id == circuito.project_id
-    ).count()
-    total_conexoes = db.query(models.Connection).filter(
-        models.Connection.project_id == circuito.project_id
-    ).count()
-
-    is_large = (
-        total_componentes > _LIMITE_BACKGROUND_COMPONENTES or
-        total_conexoes > _LIMITE_BACKGROUND_CONEXOES
-    )
-
-    if is_large:
-        # Tentar servir de cache
-        cached = _get_cached_dim(circuit_id)
-        if cached:
-            # Agendar refresh em background para manter cache fresca
-            background_tasks.add_task(
-                _dimensioning_background, circuit_id, SessionLocal
-            )
-            return cached
-
-        # Schedule pre-computation in background for next request
-        background_tasks.add_task(
-            _dimensioning_background, circuit_id, SessionLocal
-        )
-
-    resultado = _compute_dimensioning(circuito, db)
-    _set_cached_dim(circuit_id, resultado)
-
-    return resultado
+    return _compute_dimensioning(circuito, db)
 
 # ─── Divisão Automática de Circuitos ────────────────────────────────────────
 
@@ -886,7 +876,7 @@ def dividir_circuitos_automatico(project_id: int, db: Session = Depends(get_db))
     # (regra 4 e a sugestão de fase dependem disto para funcionar corretamente)
     sem_potencia = [
         c for c in componentes
-        if ((c.tipo or "").startswith("lampada") or (c.tipo or "").startswith("tomada"))
+        if (_eh_lampada(c.tipo) or _eh_tomada(c.tipo))
         and not (c.potencia_w and c.potencia_w > 0)
     ]
 
@@ -912,8 +902,8 @@ def dividir_circuitos_automatico(project_id: int, db: Session = Depends(get_db))
         except Exception:
             continue
 
-    lampadas = [c for c in componentes if (c.tipo or "").startswith("lampada")]
-    tomadas = [c for c in componentes if (c.tipo or "").startswith("tomada")]
+    lampadas = [c for c in componentes if _eh_lampada(c.tipo)]
+    tomadas = [c for c in componentes if _eh_tomada(c.tipo)]
 
     tomadas_exclusivas = [c for c in tomadas if (c.potencia_w or 0.0) > LIMIAR_CARGA_EXCLUSIVA_W]
     tomadas_gerais = [c for c in tomadas if (c.potencia_w or 0.0) <= LIMIAR_CARGA_EXCLUSIVA_W]
@@ -1038,52 +1028,29 @@ def dimensionar_todos_circuitos(
 
     for circuito in circuitos:
         componentes = comp_by_circuit.get(circuito.id, [])
-        potencia_total = sum((c.potencia_w or 0.0) for c in componentes)
-
-        comprimento_m = calcular_comprimento_max_circuito(
-            projeto.id, circuito.id, db, todos_componentes=todos_componentes, conexoes=todas_conexoes
-        )
-        agrupados = calcular_circuitos_agrupados(
-            projeto.id, circuito.id, db, todos_componentes=todos_componentes, conexoes=todas_conexoes
-        )
-
-        temp = getattr(circuito, 'temperatura_c', None)
-        temperatura = temp if temp is not None else 30.0
-
-        fase = (circuito.fase or "monofasico").lower()
-        voltage_V = tensao_efetiva_por_tipo(fase)
-
-        circuitType = _detect_circuit_type(componentes)
-
         try:
-            # Usar queda de tensão máxima personalizada do circuito, se definida
-            queda_max = getattr(circuito, 'queda_tensao_max_pct', None)
-
-            resultado = calculator.calculateCircuit(
-                power_W=potencia_total,
-                voltage_V=voltage_V,
-                circuitType=circuitType,
-                length_m=comprimento_m,
-                temperature_C=temperatura,
-                grouping_factor=agrupados,
-                queda_tensao_max_pct=queda_max if queda_max and queda_max > 0 else None,
+            calculo = _compute_dimensioning(
+                circuito,
+                db,
+                persistir=True,
+                commit=False,
+                componentes=componentes,
+                todos_componentes=todos_componentes,
+                conexoes=todas_conexoes,
             )
-
-            circuito.disjuntor_amperagem = resultado.breaker_A
-            circuito.cabo_bitola_mm2 = resultado.cableSection_mm2
-
-            resultados_para_balanco[circuito.id] = {"potencia_total_w": potencia_total}
+            dim = calculo["dimensionamento"]
+            resultados_para_balanco[circuito.id] = {"potencia_total_w": dim["potencia_total_w"]}
             resultados.append(_DimItem(
                 circuito_id=circuito.id,
                 circuito_nome=circuito.nome,
-                circuitType=circuitType,
-                potencia_total_w=round(potencia_total, 2),
-                nominalCurrent_A=resultado.nominalCurrent_A,
-                breaker_A=resultado.breaker_A,
-                cableSection_mm2=resultado.cableSection_mm2,
-                voltageDrop_percentage=resultado.voltageDrop_percentage,
-                warnings=resultado.warnings,
-                fases=fases_por_tipo(circuito),
+                circuitType=dim["circuitType"],
+                potencia_total_w=dim["potencia_total_w"],
+                nominalCurrent_A=dim["corrente_a"],
+                breaker_A=dim["disjuntor_recomendado_a"],
+                cableSection_mm2=dim["cabo_recomendado_mm2"],
+                voltageDrop_percentage=dim["queda_tensao_pct"],
+                warnings=dim["avisos"],
+                fases=dim["fases"],
             ))
         except Exception as e:
             resultados.append(_DimError(
@@ -1120,6 +1087,16 @@ def apagar_circuito(circuit_id: int, db: Session = Depends(get_db)):
 # ---------- Components ----------
 @router.post("/projects/{project_id}/components", response_model=schemas.ComponentOut)
 def criar_componente(project_id: int, payload: schemas.ComponentCreate, db: Session = Depends(get_db)):
+    projeto = db.query(models.Project).filter(models.Project.id == project_id).first()
+    if not projeto:
+        raise HTTPException(status_code=404, detail="Projeto não encontrado.")
+    if payload.circuit_id is not None:
+        circuito = db.query(models.Circuit).filter(
+            models.Circuit.id == payload.circuit_id,
+            models.Circuit.project_id == project_id,
+        ).first()
+        if not circuito:
+            raise HTTPException(status_code=422, detail="Circuito inválido para este projeto.")
     componente = models.Component(project_id=project_id, **payload.model_dump())
     db.add(componente)
     db.commit()
@@ -1137,7 +1114,15 @@ def atualizar_componente(component_id: int, payload: schemas.ComponentUpdate, db
     componente = db.query(models.Component).filter(models.Component.id == component_id).first()
     if not componente:
         raise HTTPException(status_code=404, detail="Componente não encontrado.")
-    for campo, valor in payload.model_dump(exclude_unset=True).items():
+    update_data = payload.model_dump(exclude_unset=True)
+    if update_data.get("circuit_id") is not None:
+        circuito = db.query(models.Circuit).filter(
+            models.Circuit.id == update_data["circuit_id"],
+            models.Circuit.project_id == componente.project_id,
+        ).first()
+        if not circuito:
+            raise HTTPException(status_code=422, detail="Circuito inválido para este projeto.")
+    for campo, valor in update_data.items():
         setattr(componente, campo, valor)
     db.commit()
     db.refresh(componente)
@@ -1148,8 +1133,19 @@ def atualizar_componente(component_id: int, payload: schemas.ComponentUpdate, db
 def atualizar_componentes_lote(payload: schemas.ComponentBatchUpdate, db: Session = Depends(get_db)):
     if not payload.ids:
         return []
-    componentes = db.query(models.Component).filter(models.Component.id.in_(payload.ids)).all()
+    query = db.query(models.Component).filter(models.Component.id.in_(payload.ids))
+    if payload.project_id is not None:
+        query = query.filter(models.Component.project_id == payload.project_id)
+    componentes = query.all()
+    if not componentes:
+        return []
     update_data = payload.dados.model_dump(exclude_unset=True)
+    if update_data.get("circuit_id") is not None:
+        circuito = db.query(models.Circuit).filter(
+            models.Circuit.id == update_data["circuit_id"]
+        ).first()
+        if not circuito or any(c.project_id != circuito.project_id for c in componentes):
+            raise HTTPException(status_code=422, detail="Circuito inválido para um ou mais componentes.")
     for comp in componentes:
         for campo, valor in update_data.items():
             setattr(comp, campo, valor)
@@ -1206,7 +1202,8 @@ def criar_conexao(project_id: int, payload: schemas.ConnectionCreate, db: Sessio
 
     data = payload.model_dump()
     if "circuitos_bloqueados" in data and isinstance(data["circuitos_bloqueados"], list):
-        data["circuitos_bloqueados"] = json.dumps(data["circuitos_bloqueados"])
+        canonicos = _normalizar_circuitos_bloqueados(project_id, data["circuitos_bloqueados"], db)
+        data["circuitos_bloqueados"] = json.dumps(canonicos)
 
     conexao = models.Connection(project_id=project_id, **data)
     db.add(conexao)
@@ -1228,7 +1225,8 @@ def atualizar_conexao(connection_id: int, payload: schemas.ConnectionUpdate, db:
         raise HTTPException(status_code=404, detail="Conexão não encontrada.")
     data = payload.model_dump(exclude_unset=True)
     if "circuitos_bloqueados" in data and isinstance(data["circuitos_bloqueados"], list):
-        data["circuitos_bloqueados"] = json.dumps(data["circuitos_bloqueados"])
+        canonicos = _normalizar_circuitos_bloqueados(conexao.project_id, data["circuitos_bloqueados"], db)
+        data["circuitos_bloqueados"] = json.dumps(canonicos)
     for campo, valor in data.items():
         setattr(conexao, campo, valor)
     db.commit()

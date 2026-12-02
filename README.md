@@ -1,24 +1,53 @@
-# Electrilal — Sistema de Projeto Elétrico (Fase 1)
+# Electrilal — Sistema de Projeto Elétrico
 
 Sistema local (uso pessoal) para desenhar esquemas elétricos sobre plantas
-arquitetónicas (.dxf), com cálculo básico de dimensionamento de circuitos.
+arquitetónicas (`.dxf` / `.pdf`), com dimensionamento de circuitos (RTIEBT / IEC 60364)
+e exportação vectorial (DXF e PDF).
 
 ## Estrutura
 
 ```
 electrilal/
-├── backend/      FastAPI + SQLite + ezdxf
-└── frontend/     React + Vite + Fabric.js
+├── backend/      FastAPI + SQLAlchemy (MySQL) + ezdxf + pdfplumber + reportlab
+└── frontend/     React + Vite + Fabric.js + Three.js
 ```
 
-## Como correr no teu PC (Windows)
+## Como correr localmente
 
-### 1. Backend
+### 1. Base de dados MySQL
 
+Cria a base de dados `electrilal` no MySQL (UTF-8) e configura as credenciais
+em `backend/.env` a partir de `backend/.env.example`:
+
+```bash
+cp backend/.env.example backend/.env
 ```
+
+Variáveis suportadas em `backend/.env`:
+- `MYSQL_HOST` (omissão: `127.0.0.1`)
+- `MYSQL_PORT` (omissão: `3306`)
+- `MYSQL_USER` (omissão: `root`)
+- `MYSQL_PASSWORD`
+- `MYSQL_DATABASE` (omissão: `electrilal`)
+- Ou `DATABASE_URL` completo (ex.: `sqlite:///:memory:` em testes).
+
+#### Migração de uma base SQLite antiga (`data/projeto.db`)
+
+Se tinhas projetos guardados no SQLite antigo antes da migração para MySQL:
+
+```bash
+cd backend
+python migrate_sqlite_to_mysql.py --sqlite-path ../data/projeto.db
+```
+
+Usa `--dry-run` para pré-visualizar os totais sem escrever no MySQL.
+
+### 2. Backend
+
+```bash
 cd backend
 python -m venv venv
-venv\Scripts\activate
+source venv/bin/activate   # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 uvicorn main:app --reload
 ```
@@ -26,13 +55,13 @@ uvicorn main:app --reload
 A API fica em **http://127.0.0.1:8000**
 Documentação interativa (Swagger): **http://127.0.0.1:8000/docs**
 
-Isto cria automaticamente `data/projeto.db` (SQLite) na primeira execução.
+As tabelas, colunas e índices são criados/migrados automaticamente no arranque (`lifespan` / `init_db()`).
 
-### 2. Frontend
+### 3. Frontend
 
 Num outro terminal:
 
-```
+```bash
 cd frontend
 npm install
 npm run dev
@@ -40,51 +69,24 @@ npm run dev
 
 A interface fica em **http://127.0.0.1:5173** (abre no navegador).
 
-> Importante: o backend tem de estar a correr (passo 1) antes de abrir o
-> frontend, senão os pedidos à API falham.
+> Importante: o backend tem de estar a correr antes de abrir o frontend, senão os pedidos à API falham.
 
-## O que já funciona (Fase 1)
+## Funcionalidades principais
 
-- Criar projetos (persistidos em SQLite).
-- Upload de ficheiro `.dxf` — o backend extrai linhas/polilinhas/círculos
-  e o frontend desenha a planta no canvas.
-- Arrastar componentes (tomada, interruptor, luminária, quadro) do painel
-  lateral para o canvas — cada um é gravado no SQLite.
-- Mover componentes no canvas — a posição é atualizada automaticamente.
-- Criar circuitos e atribuir componentes a eles.
-- Calcular dimensionamento (corrente, disjuntor, bitola de cabo) por circuito,
-  com avisos de validação (ex: circuito de tomadas acima do limite de referência).
-- Exportar o projeto para um novo `.dxf` (planta original + componentes desenhados).
+- Criar e gerir projetos persistidos em **MySQL**.
+- Upload de planta `.dxf` e importação/conversão de plantas `.pdf` (divisões e geometria).
+- Biblioteca de símbolos normativos (tomadas, interruptores, lâmpadas, comunicações, caixas de passagem, quadros QGBT/QP).
+- Ligações (condutos) rectas ou curvas (Bezier) com bloqueio por circuito e fiação automática.
+- Dimensionamento individual e global (corrente, disjuntor, secção de cabo, queda de tensão 380V/220V, agrupamento e balanço de fases).
+- Exportação para `.dxf` e `.pdf` vectorial (planta, legenda, tabela de circuitos e diagrama unifilar multipágina).
+- Autosave local (`localStorage`), undo/redo e visualização 3D (Three.js).
 
-## O que falta (próximas fases)
+## Testes
 
-Estas ficam marcadas como pendentes deliberadamente — ver conversa de
-planeamento original:
+```bash
+cd backend && ./venv/bin/python -m pytest
+cd frontend && npm test
+```
 
-1. **Norma técnica de referência** — os valores em
-   `backend/electrical/calculator.py` e `validator.py` são aproximações
-   genéricas. Precisas de confirmar/ajustar contra a norma que vais seguir
-   (NBR 5410, IEC 60364, ou regulamento local).
-2. **Exportação para PDF** (só DXF está implementado).
-3. **Biblioteca de símbolos elétricos normativos** (atualmente os componentes
-   são círculos coloridos simples no canvas).
-4. **Identificação automática de divisões/compartimentos** a partir das
-   linhas do DXF (usando Shapely para fechar polígonos) — hoje o sistema só
-   desenha a geometria bruta, sem inferir "isto é a cozinha".
-5. **Autosave/backup automático** do estado do canvas.
-6. **Desfazer/refazer (undo/redo)** no canvas.
-7. **Painel de conexões** (cabo entre dois componentes) — o modelo de dados
-   já existe (`Connection`), mas ainda não há UI para criar/visualizar.
-
-## Testes já realizados neste ambiente de desenvolvimento
-
-- Backend: criação de projeto, circuito e componentes via API ✓
-- Cálculo de dimensionamento (2700 W → 12.27 A → disjuntor 16 A → cabo 1.5 mm²,
-  com aviso de limite excedido) ✓
-- Upload e parsing de um DXF de teste (polilinha fechada + linha) ✓
-- Exportação de DXF com a geometria original + componentes desenhados ✓
-- Frontend: `npm run build` sem erros ✓
-
-O que **não foi possível testar** neste ambiente: a interface React no
-browser (drag-and-drop visual, canvas interativo) — precisa de ser validada
-por ti localmente, correndo `npm run dev` e abrindo no navegador.
+> Nota: os valores de dimensionamento em `backend/electrical/calculator.py` e `validator.py`
+> são aproximações técnicas (RTIEBT / IEC 60364) e devem ser validados pelo técnico responsável.

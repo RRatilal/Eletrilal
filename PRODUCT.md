@@ -22,15 +22,15 @@ Ferramenta local acessível que combina desenho sobre planta real, ligações en
 
 - Trabalho sobre plantas arquitetónicas importadas de ficheiros `.dxf` ou `.pdf`.
 - Componentes posicionados em coordenadas cartesianas (metros no backend; `ESCALA_PX_POR_METRO = 40` no canvas).
-- Dimensionamento segue a **RTIEBT (Portugal)**; os valores atuais em `backend/electrical/calculator.py` e `validator.py` são aproximações a validar contra a norma antes de qualquer uso certificado.
-- Aplicação de uso local (sem autenticação, base SQLite em `data/projeto.db`); backend tem de correr antes do frontend.
+- Dimensionamento segue **380V/220V** (RTIEBT / IEC 60364); os valores atuais em `backend/electrical/calculator.py` e `validator.py` são aproximações a validar contra a norma antes de qualquer uso certificado.
+- Aplicação de uso local (sem autenticação, base de dados **MySQL** configurada via `backend/.env` / `backend/.env.example`); backend tem de correr antes do frontend.
 
 ## Capabilities and Constraints
 
 - Tipos de componente extensos (tomadas, interruptores, lâmpadas — incluindo LED de jardim e fita LED —, comunicações, caixas de passagem, quadro), definidos como `Literal` em `backend/schemas.py`.
 - Ligações (condutos) entre componentes com roteamento `teto_parede` ou `subterraneo`, e ponto de controlo Bezier opcional (`c1_x`/`c1_y`).
 - Dimensionamento individual e global por circuito (Dijkstra sobre o grafo de ligações para comprimento de fio).
-- Exportação para `.dxf` (planta original + componentes).
+- Exportação para `.dxf` e `.pdf` vectorial (planta, legenda, tabela de cargas e diagrama unifilar).
 - Autosave local (localStorage) e undo/redo.
 - Vista 3D experimental (Three.js) com navegação em 1ª pessoa e iluminação de lâmpadas.
 - Toda a UI e mensagens estão em **Português (pt-PT)**.

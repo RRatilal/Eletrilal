@@ -10,6 +10,7 @@ A API fica disponível em http://127.0.0.1:8000
 Documentação interativa (Swagger) em http://127.0.0.1:8000/docs
 """
 import os
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -17,13 +18,19 @@ from database import init_db
 import models  # noqa: F401 - necessário para o create_all conhecer as tabelas
 from routers import projects, upload, export
 
-# Cria as tabelas e índices no MySQL se ainda não existirem
-init_db()
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Garante tabelas, colunas e índices no arranque da API."""
+    init_db()
+    yield
+
 
 app = FastAPI(
     title="Electrilal API",
     description="API para o sistema de projeto elétrico (uso pessoal, local).",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 # CORS liberado para o frontend local (configurável via env var CORS_ORIGINS)

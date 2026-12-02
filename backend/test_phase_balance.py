@@ -6,9 +6,9 @@ from routers.projects import balancear_por_fase, distribuir_potencia_por_fase
 
 
 def test_current_formula_by_system_type():
-    mono = calculateCircuit(209, 220, "lighting", cos_phi=0.95)
-    bi = calculateCircuit(361, 380, "sockets", cos_phi=0.95)
-    tri = calculateCircuit(380 * math.sqrt(3) * 0.95, 380 * math.sqrt(3), "specific", cos_phi=0.95)
+    mono = calculateCircuit(220 * 0.95, 220, "lighting", cos_phi=0.95, phases=1)
+    bi = calculateCircuit(380 * 0.95, 380, "sockets", cos_phi=0.95, phases=2)
+    tri = calculateCircuit(380 * math.sqrt(3) * 0.95, 380, "specific", cos_phi=0.95, phases=3)
     assert math.isclose(mono.nominalCurrent_A, 1.0, abs_tol=0.01)
     assert math.isclose(bi.nominalCurrent_A, 1.0, abs_tol=0.01)
     assert math.isclose(tri.nominalCurrent_A, 1.0, abs_tol=0.01)

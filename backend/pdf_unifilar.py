@@ -1,26 +1,39 @@
 """Desenho vectorial do diagrama unifilar do projeto elétrico."""
 import json
+import math
 
 from reportlab.lib import colors
 from reportlab.pdfbase.pdfmetrics import stringWidth
 
+from electrical.calculator import TABLE_IZ_B1_2COND, TABLE_IZ_B1_3COND
 from pdf_utils import valor as _valor, cortar_texto as _cortar
 
 PRETO = colors.black
 CINZA = colors.HexColor("#444444")
+DISJUNTORES_GERAIS_PADRAO = (16, 20, 25, 32, 40, 50, 63, 80, 100, 125)
+DIFERENCIAIS_PADRAO = (25, 40, 63, 80, 100, 125)
 
 
-def _texto_fase(fase, fases=None):
+def _fases_validas(fase, fases=None):
     if isinstance(fases, str):
         try:
-            import json
             fases = json.loads(fases)
         except (TypeError, ValueError):
             fases = None
     validas = [f for f in (fases or []) if f in ("L1", "L2", "L3")]
     if validas:
-        return "-".join(validas)
-    return {"monofasico": "L1", "bifasico": "L1-L2", "trifasico": "L1-L2-L3"}.get((fase or "monofasico").lower(), "—")
+        return list(dict.fromkeys(validas))
+    mapa = {"monofasico": ["L1"], "bifasico": ["L1", "L2"], "trifasico": ["L1", "L2", "L3"]}
+    return mapa.get((fase or "monofasico").lower(), ["L1"])
+
+
+def _texto_fase(fase, fases=None):
+    validas = _fases_validas(fase, fases)
+    return "-".join(validas) if validas else "—"
+
+
+def _numero_fases(fase, fases=None):
+    return max(1, min(3, len(_fases_validas(fase, fases))))
 
 
 def _nome_quadro(quadro):
@@ -68,7 +81,10 @@ def _desenhar_disjuntor_vertical(canvas, x, y, amperagem):
 
 
 def _desenhar_ramificacao(canvas, x_bus, y, circuito, resultado, escala=1.0):
-    fase = _texto_fase(_valor(circuito, "fase"), _valor(circuito, "fases"))
+    fase_raw = _valor(circuito, "fase")
+    fases_raw = _valor(circuito, "fases")
+    fase = _texto_fase(fase_raw, fases_raw)
+    n_fases = _numero_fases(fase_raw, fases_raw)
     amperagem = _valor(resultado, "disjuntor_recomendado_a") or _valor(circuito, "disjuntor_amperagem")
     cabo = _valor(resultado, "cabo_recomendado_mm2") or _valor(circuito, "cabo_bitola_mm2")
     numero = _valor(circuito, "numero")
@@ -89,7 +105,7 @@ def _desenhar_ramificacao(canvas, x_bus, y, circuito, resultado, escala=1.0):
     canvas.setFont("Helvetica", 7)
     texto_circuito = f"CIRC {_texto_numero(numero)} - {nome}"
     cabo_texto = _texto_numero(cabo)
-    texto_cabo = f"1#{cabo_texto}({cabo_texto})mm²"
+    texto_cabo = f"{n_fases}#{cabo_texto}({cabo_texto})mm²"
     canvas.drawString(x_texto, y + 3, texto_circuito)
     canvas.drawString(
         x_texto + stringWidth(texto_circuito, "Helvetica", 7) + 8,
@@ -98,7 +114,7 @@ def _desenhar_ramificacao(canvas, x_bus, y, circuito, resultado, escala=1.0):
     )
 
 
-def _desenhar_dps(canvas, x, y):
+def _desenhar_dps(canvas, x, y, dps_texto=None):
     canvas.setLineWidth(0.7)
     canvas.rect(x - 4, y - 10, 8, 20, stroke=1, fill=0)
     canvas.line(x - 3, y + 5, x + 3, y - 4)
@@ -107,9 +123,11 @@ def _desenhar_dps(canvas, x, y):
     canvas.line(x - 5, y - 17, x + 5, y - 17)
     canvas.setFont("Helvetica", 6)
     canvas.drawString(x + 8, y + 4, "DPS")
-    canvas.drawString(x + 8, y - 4, "4x11")
-    canvas.drawString(x + 8, y - 12, "275V")
-    canvas.drawString(x + 8, y - 20, "45kA")
+    partes = [p for p in str(dps_texto or "").split() if p][:3]
+    if not partes:
+        partes = ["4x11", "275V", "45kA"]
+    for idx, linha in enumerate(partes):
+        canvas.drawString(x + 8, y - 4 - idx * 8, _cortar(linha, 45, tamanho=6))
 
 
 def _altura_quadro(n_circuitos, espacamento):
@@ -136,20 +154,104 @@ def _escolher_espacamento(contagens, altura_disponivel):
     return None
 
 
-def _desenhar_cabecalho_unifilar(canvas, largura_desenho, margem, altura_pagina, nome_projeto):
+def _tipo_fase_quadro_principal(quadros):
+    if not quadros:
+        return "trifasico"
+    q = next((item for item in quadros if _valor(item, "tipo") == "quadro"), quadros[0])
+    rotulo = _valor(q, "rotulo")
+    if isinstance(rotulo, str) and rotulo.strip().startswith("{"):
+        try:
+            dados = json.loads(rotulo)
+            tipo = dados.get("tipo_fase") if isinstance(dados, dict) else None
+            if tipo in ("monofasico", "bifasico", "trifasico"):
+                return tipo
+        except (TypeError, ValueError):
+            pass
+    return "trifasico"
+
+
+def _texto_alimentacao_cabecalho(tipo_fase):
+    if tipo_fase == "monofasico":
+        return "Alimentação: 1P+N+PE ~ 220V 50Hz"
+    if tipo_fase == "bifasico":
+        return "Alimentação: 2P+PE ~ 380V 50Hz"
+    return "Alimentação: 3P+N+PE ~ 380V/220V 50Hz"
+
+
+def _escolher_disjuntor_geral(circuitos, resultados, disjuntor_geral=None):
+    if disjuntor_geral is not None and float(disjuntor_geral) > 0:
+        return float(disjuntor_geral)
+    if not circuitos:
+        return 32.0
+
+    maior_circuito = 0.0
+    potencia_por_fase = {"L1": 0.0, "L2": 0.0, "L3": 0.0}
+    for c in circuitos:
+        res = resultados.get(_valor(c, "id"), {})
+        if not isinstance(res, dict):
+            res = {}
+        dj = float(_valor(res, "disjuntor_recomendado_a", 0) or _valor(c, "disjuntor_amperagem", 0) or 0)
+        if dj > maior_circuito:
+            maior_circuito = dj
+        potencia = float(_valor(res, "potencia_total_w", 0) or 0)
+        if potencia > 0:
+            fases = _fases_validas(_valor(c, "fase"), _valor(c, "fases"))
+            quota = potencia / len(fases)
+            for f in fases:
+                potencia_por_fase[f] += quota
+
+    corrente_carga = max(potencia_por_fase.values()) / (220.0 * 0.95)
+    requisito = max(corrente_carga, maior_circuito)
+    if requisito <= 0:
+        return 32.0
+    for rating in DISJUNTORES_GERAIS_PADRAO:
+        if rating >= requisito:
+            return float(rating)
+    return float(DISJUNTORES_GERAIS_PADRAO[-1])
+
+
+def _escolher_diferencial(disjuntor_geral, diferencial=None):
+    if diferencial is not None and float(diferencial) > 0:
+        return float(diferencial)
+    minimo = max(40.0, float(disjuntor_geral or 32.0))
+    for rating in DIFERENCIAIS_PADRAO:
+        if rating >= minimo:
+            return float(rating)
+    return float(DIFERENCIAIS_PADRAO[-1])
+
+
+def _escolher_cabo_alimentacao(disjuntor_geral, tipo_fase="trifasico", cabo_alimentacao=None):
+    if cabo_alimentacao:
+        return str(cabo_alimentacao).strip()
+    n_cond = 1 if tipo_fase == "monofasico" else 2 if tipo_fase == "bifasico" else 3
+    tabela = TABLE_IZ_B1_3COND if n_cond == 3 else TABLE_IZ_B1_2COND
+    secao_escolhida = 6.0
+    for secao, iz in tabela:
+        if secao >= 6.0 and iz > float(disjuntor_geral or 32.0):
+            secao_escolhida = secao
+            break
+    else:
+        secao_escolhida = tabela[-1][0]
+    sec_txt = _texto_numero(secao_escolhida)
+    return f"{n_cond}#{sec_txt}({sec_txt})"
+
+
+def _desenhar_cabecalho_unifilar(canvas, largura_desenho, margem, altura_pagina, nome_projeto, tipo_fase="trifasico"):
     canvas.setFont("Helvetica-Bold", 12)
     canvas.drawString(margem, altura_pagina - margem, "DIAGRAMA UNIFILAR")
     canvas.setFont("Helvetica", 7)
     canvas.drawRightString(largura_desenho - margem, altura_pagina - margem, _cortar(nome_projeto, 180, tamanho=7))
-    canvas.drawString(margem, altura_pagina - margem - 14, "Alimentação: 3P+N+PE ~ 400V/230V 50Hz")
+    canvas.drawString(margem, altura_pagina - margem - 14, _texto_alimentacao_cabecalho(tipo_fase))
 
 
-def _desenhar_caixa_quadro(canvas, quadro, grupo, x_caixa, x_bus, caixa_top, caixa_bottom, resultados):
+def _desenhar_caixa_quadro(canvas, quadro, grupo, x_caixa, x_bus, caixa_top, caixa_bottom, resultados, sufixo_nome=None):
     barramento_top = caixa_top - 24
     barramento_bottom = caixa_bottom + 20
     nome_quadro = _nome_quadro(quadro) or (
         "QGBT" if _valor(quadro, "tipo") == "quadro" else "Quadro parcial"
     )
+    if sufixo_nome:
+        nome_quadro = f"{nome_quadro}{sufixo_nome}"
     canvas.setFont("Helvetica", 8)
     canvas.drawString(x_caixa, caixa_top + 8, _cortar(nome_quadro, 130, tamanho=8))
     canvas.rect(x_caixa, caixa_bottom, x_bus - x_caixa + 42, caixa_top - caixa_bottom, stroke=1, fill=0)
@@ -176,12 +278,12 @@ def _desenhar_caixa_quadro(canvas, quadro, grupo, x_caixa, x_bus, caixa_top, cai
         canvas.drawString(x_bus + 12, (barramento_top + barramento_bottom) / 2, "Sem circuitos")
 
 
-def _desenhar_alimentacao(canvas, x_caixa, x_bus, y_top, disjuntor_geral, diferencial):
+def _desenhar_alimentacao(canvas, x_caixa, x_bus, y_top, disjuntor_geral, diferencial, cabo_alimentacao="3#6(6)", dps_texto=None):
     y_alimentacao = y_top - 154
     canvas.setLineWidth(0.8)
     canvas.line(x_caixa - 42, y_alimentacao, x_caixa + 25, y_alimentacao)
     canvas.setFont("Helvetica", 8)
-    canvas.drawString(x_caixa - 41, y_alimentacao + 9, "3#6(6)")
+    canvas.drawString(x_caixa - 41, y_alimentacao + 9, _cortar(cabo_alimentacao, 58, tamanho=8))
     canvas.drawString(x_caixa + 25, y_alimentacao + 12, f"{_texto_numero(disjuntor_geral)} A")
     canvas.circle(x_caixa + 38, y_alimentacao, 10, stroke=1, fill=0)
     canvas.line(x_caixa + 30, y_alimentacao, x_caixa + 46, y_alimentacao)
@@ -193,15 +295,28 @@ def _desenhar_alimentacao(canvas, x_caixa, x_bus, y_top, disjuntor_geral, difere
     canvas.drawCentredString(x_caixa + 80.5, y_alimentacao + 3, f"{_texto_numero(diferencial)} A")
     canvas.drawCentredString(x_caixa + 80.5, y_alimentacao - 5, "DR")
     canvas.line(x_caixa + 91, y_alimentacao, x_bus, y_alimentacao)
-    _desenhar_dps(canvas, x_caixa + 64, y_alimentacao - 38)
+    _desenhar_dps(canvas, x_caixa + 64, y_alimentacao - 38, dps_texto=dps_texto)
 
 
-def desenhar_diagrama_unifilar(canvas, largura_pagina, altura_pagina, circuitos, resultados=None, nome_projeto="Projeto", quadros=None, disjuntor_geral=32, diferencial=40):
+def desenhar_diagrama_unifilar(
+    canvas,
+    largura_pagina,
+    altura_pagina,
+    circuitos,
+    resultados=None,
+    nome_projeto="Projeto",
+    quadros=None,
+    disjuntor_geral=None,
+    diferencial=None,
+    cabo_alimentacao=None,
+    dps_texto=None,
+):
     """Desenha todos os quadros, cada um com o seu barramento e circuitos.
 
     Cada caixa é dimensionada pelo número de circuitos do quadro, para que
     nenhum circuito fique omitido. Se nem com espaçamento mínimo todos os
-    quadros couberem numa página, são repartidos por várias páginas.
+    quadros couberem numa página, são repartidos por várias páginas — e
+    quadros extensos são divididos em continuações entre páginas.
     Devolve o número de páginas usadas.
     """
     circuitos = list(circuitos or [])
@@ -234,13 +349,10 @@ def desenhar_diagrama_unifilar(canvas, largura_pagina, altura_pagina, circuitos,
     y_bottom = margem + 38
     altura_disponivel = y_top_pagina - y_bottom
 
-    # O disjuntor geral deve proteger a soma das cargas a jusante.
-    # Se o cálculo não fornecer um valor, mantém-se 32 A como valor nominal.
-    maior_circuito = max(
-        (_valor(resultados.get(_valor(c, "id"), {}), "disjuntor_recomendado_a", 0) or 0)
-        for c in circuitos
-    ) if circuitos else 0
-    disjuntor_geral = max(float(disjuntor_geral or 0), float(maior_circuito or 0)) or 32
+    tipo_fase_principal = _tipo_fase_quadro_principal(quadros)
+    disjuntor_geral = _escolher_disjuntor_geral(circuitos, resultados, disjuntor_geral)
+    diferencial = _escolher_diferencial(disjuntor_geral, diferencial)
+    cabo_alim_texto = _escolher_cabo_alimentacao(disjuntor_geral, tipo_fase_principal, cabo_alimentacao)
 
     contagens = [len(grupos.get(_valor(q, "id"), [])) for q in quadros]
 
@@ -248,61 +360,83 @@ def desenhar_diagrama_unifilar(canvas, largura_pagina, altura_pagina, circuitos,
     espacamento = _escolher_espacamento(contagens, altura_disponivel)
     paginas = []
     if espacamento is not None:
-        paginas.append(list(range(len(quadros))))
+        paginas.append([
+            (i, grupos.get(_valor(quadros[i], "id"), []), None)
+            for i in range(len(quadros))
+        ])
     else:
         espacamento = 14.0
+        max_por_pagina = max(1, int((altura_disponivel - 90.0) // espacamento) + 1)
+        blocos = []
+        for i in range(len(quadros)):
+            grupo = grupos.get(_valor(quadros[i], "id"), [])
+            if len(grupo) <= max_por_pagina:
+                blocos.append((i, grupo, None))
+            else:
+                total_partes = math.ceil(len(grupo) / max_por_pagina)
+                for parte in range(total_partes):
+                    inicio = parte * max_por_pagina
+                    fim = inicio + max_por_pagina
+                    blocos.append((i, grupo[inicio:fim], f" ({parte + 1}/{total_partes})"))
+
         pagina_atual = []
         resto = altura_disponivel
-        for i, n in enumerate(contagens):
-            necessidade = _altura_quadro(n, espacamento)
+        for bloco in blocos:
+            necessidade = _altura_quadro(len(bloco[1]), espacamento)
             if pagina_atual and necessidade > resto:
                 paginas.append(pagina_atual)
                 pagina_atual = []
                 resto = altura_disponivel
-            pagina_atual.append(i)
+            pagina_atual.append(bloco)
             resto -= necessidade
         if pagina_atual:
             paginas.append(pagina_atual)
 
-    canvas.saveState()
-    canvas.setStrokeColor(PRETO)
-    canvas.setFillColor(PRETO)
-    canvas.setLineWidth(0.8)
-
-    for indice_pagina, indices_quadros in enumerate(paginas):
+    for indice_pagina, blocos_pagina in enumerate(paginas):
         if indice_pagina > 0:
             canvas.showPage()
+        canvas.saveState()
+        canvas.setStrokeColor(PRETO)
+        canvas.setFillColor(PRETO)
+        canvas.setLineWidth(0.8)
+
         y_top = altura_pagina - 78
-        _desenhar_cabecalho_unifilar(canvas, largura_desenho, margem, altura_pagina, nome_projeto)
+        _desenhar_cabecalho_unifilar(
+            canvas, largura_desenho, margem, altura_pagina, nome_projeto, tipo_fase=tipo_fase_principal
+        )
 
         # Altura de cada caixa: necessidade mínima + folga proporcional ao
         # número de circuitos, para aproveitar o espaço da página.
-        soma_n = sum(contagens[i] for i in indices_quadros)
-        soma_min = sum(_altura_quadro(contagens[i], espacamento) for i in indices_quadros)
+        soma_n = sum(len(b[1]) for b in blocos_pagina)
+        soma_min = sum(_altura_quadro(len(b[1]), espacamento) for b in blocos_pagina)
         folga = max(0.0, altura_disponivel - soma_min)
 
         y_caixa_top = y_top
-        for i in indices_quadros:
-            n = contagens[i]
+        for i, grupo_bloco, sufixo_nome in blocos_pagina:
+            n = len(grupo_bloco)
             altura_caixa = _altura_quadro(n, espacamento)
             if soma_n > 0:
                 altura_caixa += folga * (n / soma_n)
             caixa_bottom = max(y_bottom, y_caixa_top - altura_caixa + 24)
             _desenhar_caixa_quadro(
-                canvas, quadros[i], grupos.get(_valor(quadros[i], "id"), []),
+                canvas, quadros[i], grupo_bloco,
                 x_caixa, x_bus, y_caixa_top, caixa_bottom, resultados,
+                sufixo_nome=sufixo_nome,
             )
             y_caixa_top = y_caixa_top - altura_caixa
 
         # A alimentação principal fica associada ao primeiro quadro, normalmente o QGBT.
         if indice_pagina == 0:
-            _desenhar_alimentacao(canvas, x_caixa, x_bus, y_top, disjuntor_geral, diferencial)
+            _desenhar_alimentacao(
+                canvas, x_caixa, x_bus, y_top, disjuntor_geral, diferencial,
+                cabo_alimentacao=cabo_alim_texto, dps_texto=dps_texto,
+            )
 
         canvas.setFont("Helvetica", 6)
         canvas.setFillColor(CINZA)
         canvas.drawString(margem, margem + 10, "Esquema simplificado — valores aproximados; validar pelo técnico responsável.")
         canvas.drawRightString(largura_desenho - margem, margem + 10, "Electrilal")
         canvas.setFillColor(PRETO)
+        canvas.restoreState()
 
-    canvas.restoreState()
     return len(paginas)

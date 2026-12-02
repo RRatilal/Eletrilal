@@ -50,11 +50,11 @@ class Circuit(Base):
     numero = Column(Integer, nullable=True)      # número de identificação no quadro (ex: 1, 2, 13)
     disjuntor_amperagem = Column(Float, nullable=True)
     cabo_bitola_mm2 = Column(Float, nullable=True)
-    fase = Column(String(50), default="monofasico")  # monofasico | bifasico | trifasico
+    fase = Column(String(50), nullable=False, default="monofasico")  # monofasico | bifasico | trifasico
     fases = Column(JSON, default=list)  # fases físicas: L1/L2/L3
     temperatura_c = Column(Float, default=30.0)        # Temperatura ambiente (°C)
     queda_tensao_max_pct = Column(Float, default=4.0)  # Queda de tensão máxima (%)
-    quadro_id = Column(Integer, ForeignKey("components.id", ondelete="SET NULL"), nullable=True, index=True)
+    quadro_id = Column(Integer, ForeignKey("components.id", ondelete="SET NULL", use_alter=True, name="fk_circuits_quadro_id"), nullable=True, index=True)
 
     project = relationship("Project", back_populates="circuits")
     components = relationship("Component", back_populates="circuit", foreign_keys="Component.circuit_id")

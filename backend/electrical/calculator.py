@@ -1,20 +1,36 @@
 """
-Advanced electrical sizing calculations based on IEC 60364 / NBR 5410.
+Advanced electrical sizing calculations based on RTIEBT / IEC 60364 / NBR 5410.
 """
+import math
 from dataclasses import dataclass
 from typing import List, Literal
 
 
 # ─── Constants ──────────────────────────────────────────────────────────────
 
-# Copper conductivity at 70°C (m/(Ω·mm²))
-COPPER_CONDUCTIVITY = 56.0
+# Copper conductivity at 70°C service temperature (PVC insulation) in m/(Ω·mm²)
+COPPER_CONDUCTIVITY = 48.0
 
-# Iz table (Método de Referência B1/B2 — RTIEBT, conduta embebida em alvenaria)
-# Cobre, isolamento PVC (70°C), 3 condutores carregados, 30°C ambiente.
-# Valores confirmados contra fonte técnica RTIEBT (não a tabela IEC/NBR genérica anterior).
-# Format: (section_mm2, capacity_A)
-TABLE_IZ_IEC = [
+# Tabelas Iz (Método de Referência B1 — RTIEBT, condutores isolados em tubo embebido)
+# Cobre, isolamento PVC (70°C), temperatura ambiente 30°C.
+# Formato: (section_mm2, capacity_A)
+# Quadro 52-C1 (RTIEBT): 2 condutores carregados (monofásico / bifásico)
+TABLE_IZ_B1_2COND = [
+    (1.5, 17.5),
+    (2.5, 24.0),
+    (4.0, 32.0),
+    (6.0, 41.0),
+    (10.0, 57.0),
+    (16.0, 76.0),
+    (25.0, 101.0),
+    (35.0, 125.0),
+    (50.0, 151.0),
+    (70.0, 192.0),
+    (95.0, 232.0),
+]
+
+# Quadro 52-C3 (RTIEBT): 3 condutores carregados (trifásico)
+TABLE_IZ_B1_3COND = [
     (1.5, 15.5),
     (2.5, 21.0),
     (4.0, 28.0),
@@ -27,6 +43,9 @@ TABLE_IZ_IEC = [
     (70.0, 171.0),
     (95.0, 207.0),
 ]
+
+# Alias mantido por compatibilidade com importações existentes (caso mais conservador)
+TABLE_IZ_IEC = TABLE_IZ_B1_3COND
 
 # IEC 60898 standard breaker ratings (A)
 BREAKERS_IEC_60898 = [10, 16, 20, 25, 32, 40, 50, 63]
@@ -70,7 +89,7 @@ class CircuitResult:
 # ─── Helper functions ───────────────────────────────────────────────────────
 
 def get_grouping_factor(grouped_circuits: int) -> float:
-    """Return the grouping correction factor (FCA) per NBR 5410."""
+    """Return the grouping correction factor (FCA) per RTIEBT Quadro 52-E1 / NBR 5410."""
     if grouped_circuits is None or grouped_circuits <= 0:
         return 1.00
     table = {
@@ -79,9 +98,9 @@ def get_grouping_factor(grouped_circuits: int) -> float:
         3: 0.70,
         4: 0.65,
         5: 0.60,
-        6: 0.60,
-        7: 0.50,
-        8: 0.50,
+        6: 0.57,
+        7: 0.54,
+        8: 0.52,
         9: 0.50,
     }
     if grouped_circuits in table:
@@ -120,19 +139,23 @@ def calculate_voltage_drop_pct(
     section_mm2: float,
     voltage_V: float,
     cos_phi: float = 0.95,
+    phases: int = 1,
 ) -> float:
     """
-    Calculate voltage drop percentage using the IEC formula:
-        deltaV% = (2 * L * I * cosPhi) / (56 * S * V) * 100
-    (Factor 2 accounts for go-and-return path in single-phase.)
+    Calculate voltage drop percentage:
+        1P / 2P: deltaV% = (2 * L * I * cosPhi) / (gamma * S * V) * 100
+        3P:      deltaV% = (sqrt(3) * L * I * cosPhi) / (gamma * S * V_L) * 100
     """
+    if phases not in (1, 2, 3):
+        raise ValueError("phases must be 1, 2, or 3.")
     if length_m <= 0 or section_mm2 <= 0 or voltage_V <= 0:
         return 0.0
-    drop_V = (2.0 * length_m * current_A * cos_phi) / (COPPER_CONDUCTIVITY * section_mm2)
+    factor = math.sqrt(3.0) if phases == 3 else 2.0
+    drop_V = (factor * length_m * current_A * cos_phi) / (COPPER_CONDUCTIVITY * section_mm2)
     return (drop_V / voltage_V) * 100.0
 
 
-# ─── Main circuit sizing function (IEC 60364) ───────────────────────────────
+# ─── Main circuit sizing function (RTIEBT / IEC 60364) ──────────────────────
 
 def calculateCircuit(
     power_W: float,
@@ -143,23 +166,26 @@ def calculateCircuit(
     grouping_factor: int = 1,
     cos_phi: float = 0.95,
     queda_tensao_max_pct: float = None,
+    phases: int = 1,
 ) -> CircuitResult:
     """
-    Size an electrical circuit per IEC 60364 / NBR 5410 / RTIEBT.
+    Size an electrical circuit per RTIEBT / IEC 60364 / NBR 5410.
 
     Steps:
-        A. Ib = P / V (design current)
+        A. Ib = P / (V·cosφ) for 1/2 phases, or P / (√3·V·cosφ) for 3 phases
         B. Minimum normative section by circuit type
         C. Choose commercial breaker >= Ib * SAFETY_FACTOR_RTIEBT (In)
-        D. Cable capacity Iz (Method B1/B2 RTIEBT)
+        D. Cable capacity Iz (Method B1 RTIEBT: 2 or 3 loaded conductors)
         E. Effective Iz = Iz × FCA × FCT > In
-        F. Voltage drop: (2·L·I·cosφ) / (56·S) ≤ max_queda_pct or 3% (lighting) / 5% (other)
+        F. Voltage drop ≤ max_queda_pct or 3% (lighting) / 5% (other)
     """
+    if phases not in (1, 2, 3):
+        raise ValueError("phases must be 1, 2, or 3.")
+
     warnings: List[str] = []
 
     # ─── Step A: Design current (Ib) ───────────────────────────────────────
-    # The caller passes the effective system voltage. For a three-phase
-    # circuit the caller must pass sqrt(3) * 380 V.
+    # voltage_V is the nominal system voltage (e.g. 220 V for 1P, 380 V for 2P/3P).
     if power_W <= 0 or voltage_V <= 0:
         return CircuitResult(
             nominalCurrent_A=0.0,
@@ -172,7 +198,8 @@ def calculateCircuit(
     if cos_phi <= 0:
         raise ValueError("cos_phi must be greater than zero.")
 
-    Ib = power_W / (voltage_V * cos_phi)
+    divisor_fases = math.sqrt(3.0) if phases == 3 else 1.0
+    Ib = power_W / (divisor_fases * voltage_V * cos_phi)
 
     # ─── Step B: Minimum normative section ─────────────────────────────────
     min_section = MIN_SECTION.get(circuitType, 1.5)
@@ -202,17 +229,18 @@ def calculateCircuit(
     # ─── Steps D + E: Cable section selection ──────────────────────────────
     # Start at the minimum section and increase until:
     #   Iz * FCA * FCT > In
+    iz_table = TABLE_IZ_B1_3COND if phases == 3 else TABLE_IZ_B1_2COND
     chosen_section = min_section
     start_idx = 0
 
-    for i, (section, _) in enumerate(TABLE_IZ_IEC):
+    for i, (section, _) in enumerate(iz_table):
         if abs(section - min_section) < 0.01:
             start_idx = i
             break
 
     section_found = False
-    for i in range(start_idx, len(TABLE_IZ_IEC)):
-        section, Iz = TABLE_IZ_IEC[i]
+    for i in range(start_idx, len(iz_table)):
+        section, Iz = iz_table[i]
         Iz_effective = Iz * FCA * FCT
         if Iz_effective > In:
             chosen_section = section
@@ -220,7 +248,7 @@ def calculateCircuit(
             break
 
     if not section_found:
-        chosen_section = TABLE_IZ_IEC[-1][0]
+        chosen_section = iz_table[-1][0]
         warnings.append(
             f"No available section satisfies Iz·FCA·FCT > {In}A. "
             f"Using maximum ({chosen_section} mm²). "
@@ -234,6 +262,7 @@ def calculateCircuit(
         section_mm2=chosen_section,
         voltage_V=voltage_V,
         cos_phi=cos_phi,
+        phases=phases,
     )
 
     # RTIEBT: queda de tensão máxima admissível — usa o valor do circuito
@@ -245,18 +274,19 @@ def calculateCircuit(
 
     while voltage_drop > max_voltage_drop_pct:
         current_idx = None
-        for j, (section, _) in enumerate(TABLE_IZ_IEC):
+        for j, (section, _) in enumerate(iz_table):
             if abs(section - chosen_section) < 0.01:
                 current_idx = j
                 break
-        if current_idx is not None and current_idx < len(TABLE_IZ_IEC) - 1:
-            chosen_section = TABLE_IZ_IEC[current_idx + 1][0]
+        if current_idx is not None and current_idx < len(iz_table) - 1:
+            chosen_section = iz_table[current_idx + 1][0]
             voltage_drop = calculate_voltage_drop_pct(
                 current_A=Ib,
                 length_m=length_m,
                 section_mm2=chosen_section,
                 voltage_V=voltage_V,
                 cos_phi=cos_phi,
+                phases=phases,
             )
         else:
             warnings.append(

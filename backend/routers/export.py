@@ -1,4 +1,5 @@
 """Endpoints de exportação vectorial do projeto para DXF e PDF."""
+import logging
 import os
 import re
 import uuid
@@ -17,6 +18,7 @@ from pdf_utils import nome_legivel
 from routers.projects import _compute_dimensioning_readonly
 
 router = APIRouter(tags=["export"])
+logger = logging.getLogger(__name__)
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXPORTS_DIR = os.path.join(BASE_DIR, "data", "exports")
@@ -143,6 +145,7 @@ def exportar_projeto_pdf(
         _remover_ficheiro(caminho_saida)
         raise HTTPException(status_code=422, detail=str(erro))
     except Exception:
+        logger.exception("Erro interno ao gerar o PDF para o projeto %s", project_id)
         db.rollback()
         _remover_ficheiro(caminho_saida)
         raise HTTPException(status_code=500, detail="Erro interno ao gerar o PDF.")

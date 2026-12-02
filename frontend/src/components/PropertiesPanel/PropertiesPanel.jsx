@@ -358,9 +358,9 @@ export default function PropertiesPanel({
         <fieldset className="quadro-phase-fieldset">
           <legend className="quadro-field-label">Tipo de fase da alimentação</legend>
           {[
-            ["monofasico", "Monofásico · 1P+N · 230 V"],
-            ["bifasico", "Bifásico · 2P · 400 V"],
-            ["trifasico", "Trifásico · 3P+N · 400/230 V"],
+            ["monofasico", "Monofásico · 1P+N · 220 V"],
+            ["bifasico", "Bifásico · 2P · 380 V"],
+            ["trifasico", "Trifásico · 3P+N · 380/220 V"],
           ].map(([valor, texto]) => (
             <label key={valor} className="radio-label quadro-phase-option">
               <input
@@ -507,13 +507,28 @@ export default function PropertiesPanel({
       }
     }
 
+    function resolverCircuitoBloqueado(item) {
+      const chave = String(item);
+      const porId = circuitos.find((c) => String(c.id) === chave);
+      if (porId) return porId;
+      if (!/^\d+$/.test(chave)) {
+        return circuitos.find((c) => c.nome === chave) || null;
+      }
+      return null;
+    }
+
     function handleAdicionarBloqueio() {
       if (!circuitoParaBloquear) return;
-      if (circuitosBloqueados.includes(circuitoParaBloquear)) {
+      const selecionado = circuitos.find((c) => String(c.id) === String(circuitoParaBloquear));
+      const jaBloqueado = circuitosBloqueados.some((item) => {
+        if (String(item) === String(circuitoParaBloquear)) return true;
+        return selecionado?.nome && String(item) === selecionado.nome && !/^\d+$/.test(String(item));
+      });
+      if (jaBloqueado) {
         toast.warning("Este circuito já está bloqueado neste conduto.");
         return;
       }
-      const novaLista = [...circuitosBloqueados, circuitoParaBloquear];
+      const novaLista = [...circuitosBloqueados, String(circuitoParaBloquear)];
       if (setElectricalData) {
         setElectricalData((prev) => ({ ...prev, circuitos_bloqueados: novaLista }));
       }
@@ -599,7 +614,7 @@ export default function PropertiesPanel({
             >
               <option value="">Selecione um circuito...</option>
               {circuitos.map((c) => (
-                <option key={c.id} value={c.nome || String(c.id)}>
+                <option key={c.id} value={String(c.id)}>
                   {c.nome}
                 </option>
               ))}
@@ -620,9 +635,12 @@ export default function PropertiesPanel({
               <span className="empty-hint">Nenhum circuito bloqueado</span>
             ) : (
               <ul className="blocked-list">
-                {circuitosBloqueados.map((item) => (
+                {circuitosBloqueados.map((item) => {
+                  const circResolvido = resolverCircuitoBloqueado(item);
+                  const rotulo = circResolvido?.nome || `Circuito ${item}`;
+                  return (
                   <li key={item} className="blocked-item">
-                    <span>Circuito {item}</span>
+                    <span>{rotulo}</span>
                     <button
                       type="button"
                       className="btn-remove-blocked"
@@ -631,7 +649,8 @@ export default function PropertiesPanel({
                       ×
                     </button>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </div>

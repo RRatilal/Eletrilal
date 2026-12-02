@@ -2,11 +2,10 @@
 Endpoints de upload e análise de ficheiros (DXF, PDF).
 """
 import os
-import json
-import shutil
 import re
 from fastapi import APIRouter, UploadFile, File, Depends, HTTPException, Form
-from fastapi.responses import FileResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 import models
@@ -26,10 +25,23 @@ TAMANHO_MAX_MB = 50
 
 def _sanitizar_nome(filename: str) -> str:
     """Remove path traversal e caracteres perigosos do nome do ficheiro."""
-    nome = os.path.basename(filename)
+    nome = os.path.basename(filename or "")
     # Remove caracteres problemáticos, mantendo apenas alfanuméricos, pontos, hífens e underscores
     nome = re.sub(r'[^\w.\-]', '_', nome)
     return nome or "upload"
+
+
+def _validar_extensao(file: UploadFile, extensao: str, mensagem_erro: str) -> str:
+    """Valida nome de ficheiro não nulo e extensão esperada."""
+    filename = (file.filename or "").strip()
+    if not filename or not filename.lower().endswith(extensao):
+        raise HTTPException(status_code=400, detail=mensagem_erro)
+    return filename
+
+
+def _ler_e_remover_arquivo(caminho: str) -> bytes:
+    with open(caminho, "rb") as f:
+        return f.read()
 
 
 async def _guardar_upload(file: UploadFile, destino: str, max_mb: int = TAMANHO_MAX_MB):
@@ -56,16 +68,14 @@ async def upload_dxf(project_id: int, file: UploadFile = File(...), db: Session 
     if not projeto:
         raise HTTPException(status_code=404, detail="Projeto não encontrado.")
 
-    if not file.filename.lower().endswith(".dxf"):
-        raise HTTPException(status_code=400, detail="Apenas ficheiros .dxf são aceites.")
-
-    nome_seguro = _sanitizar_nome(file.filename)
+    filename = _validar_extensao(file, ".dxf", "Apenas ficheiros .dxf são aceites.")
+    nome_seguro = _sanitizar_nome(filename)
     caminho_destino = os.path.join(UPLOADS_DIR, f"projeto_{project_id}_{nome_seguro}")
 
     await _guardar_upload(file, caminho_destino)
 
     try:
-        geometria = extrair_geometria(caminho_destino)
+        geometria = await run_in_threadpool(extrair_geometria, caminho_destino)
     except Exception as e:
         if os.path.exists(caminho_destino):
             os.remove(caminho_destino)
@@ -77,7 +87,7 @@ async def upload_dxf(project_id: int, file: UploadFile = File(...), db: Session 
 
     return {
         "project_id": project_id,
-        "arquivo": file.filename,
+        "arquivo": filename,
         "geometria": geometria,
     }
 
@@ -98,17 +108,16 @@ async def import_pdf_plant(
     if not projeto:
         raise HTTPException(status_code=404, detail="Projeto não encontrado.")
 
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Apenas ficheiros .pdf são aceites.")
+    filename = _validar_extensao(file, ".pdf", "Apenas ficheiros .pdf são aceites.")
 
     # Guardar temporariamente em disco
-    nome_seguro = _sanitizar_nome(file.filename)
+    nome_seguro = _sanitizar_nome(filename)
     caminho_tmp = os.path.join(UPLOADS_DIR, f"tmp_pdf_{project_id}_{nome_seguro}")
 
     await _guardar_upload(file, caminho_tmp)
 
     try:
-        resultado = extrair_planta_pdf(caminho_tmp)
+        resultado = await run_in_threadpool(extrair_planta_pdf, caminho_tmp)
     except Exception as e:
         raise HTTPException(
             status_code=422,
@@ -121,7 +130,7 @@ async def import_pdf_plant(
 
     return {
         "project_id": project_id,
-        "arquivo": file.filename,
+        "arquivo": filename,
         **resultado,
     }
 
@@ -135,16 +144,14 @@ async def pdf_to_dxf_preview(project_id: int, file: UploadFile = File(...), db: 
     if not projeto:
         raise HTTPException(status_code=404, detail="Projeto não encontrado.")
 
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Apenas ficheiros .pdf são aceites.")
-
-    nome_seguro = _sanitizar_nome(file.filename)
+    filename = _validar_extensao(file, ".pdf", "Apenas ficheiros .pdf são aceites.")
+    nome_seguro = _sanitizar_nome(filename)
     caminho_tmp = os.path.join(UPLOADS_DIR, f"tmp_dxf_preview_{project_id}_{nome_seguro}")
 
     await _guardar_upload(file, caminho_tmp)
 
     try:
-        paginas = obter_info_paginas(caminho_tmp)
+        paginas = await run_in_threadpool(obter_info_paginas, caminho_tmp)
     except Exception as e:
         raise HTTPException(status_code=422, detail=f"Erro ao analisar o PDF: {str(e)}")
     finally:
@@ -153,7 +160,7 @@ async def pdf_to_dxf_preview(project_id: int, file: UploadFile = File(...), db: 
 
     return {
         "project_id": project_id,
-        "arquivo": file.filename,
+        "arquivo": filename,
         "total_paginas": len(paginas),
         "paginas": paginas,
     }
@@ -174,8 +181,7 @@ async def pdf_to_dxf_convert(
     if not projeto:
         raise HTTPException(status_code=404, detail="Projeto não encontrado.")
 
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Apenas ficheiros .pdf são aceites.")
+    filename = _validar_extensao(file, ".pdf", "Apenas ficheiros .pdf são aceites.")
 
     if not paginas:
         raise HTTPException(status_code=400, detail="Selecione pelo menos uma página.")
@@ -188,23 +194,22 @@ async def pdf_to_dxf_convert(
     if not lista_paginas:
         raise HTTPException(status_code=400, detail="Selecione pelo menos uma página.")
 
-    nome_seguro = _sanitizar_nome(file.filename)
+    nome_seguro = _sanitizar_nome(filename)
     caminho_tmp = os.path.join(UPLOADS_DIR, f"tmp_dxf_convert_{project_id}_{nome_seguro}")
 
     await _guardar_upload(file, caminho_tmp)
 
     caminho_dxf = None
     try:
-        caminho_dxf = converter_pdf_para_dxf(
+        caminho_dxf = await run_in_threadpool(
+            converter_pdf_para_dxf,
             caminho_tmp,
             lista_paginas,
             escala=escala if escala else None,
         )
-        # Ler o DXF para memória para poder limpar o ficheiro temporário
-        with open(caminho_dxf, "rb") as f:
-            conteudo = f.read()
-        nome_saida = file.filename.rsplit(".", 1)[0] + ".dxf"
-        from fastapi.responses import Response
+        # Ler o DXF para memória em threadpool para poder limpar o ficheiro temporário
+        conteudo = await run_in_threadpool(_ler_e_remover_arquivo, caminho_dxf)
+        nome_saida = nome_seguro.rsplit(".", 1)[0] + ".dxf"
         return Response(
             content=conteudo,
             media_type="application/dxf",

@@ -127,3 +127,124 @@ def test_escolher_espacamento_cabe_tudo_na_pagina():
 def test_escolher_espacamento_devolve_none_quando_nao_cabe():
     # Muitos circuitos para uma página pequena → obriga a paginar.
     assert _escolher_espacamento([60, 60], 400) is None
+
+
+class _PdfCanvasSpy:
+    """Delega para o PdfCanvas real do ReportLab enquanto regista textos desenhados."""
+
+    def __init__(self, real_canvas):
+        self._real = real_canvas
+        self.textos = []
+        self.show_pages = 0
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def drawString(self, x, y, text, *args, **kwargs):
+        self.textos.append(str(text))
+        return self._real.drawString(x, y, text, *args, **kwargs)
+
+    def drawCentredString(self, x, y, text, *args, **kwargs):
+        self.textos.append(str(text))
+        return self._real.drawCentredString(x, y, text, *args, **kwargs)
+
+    def drawRightString(self, x, y, text, *args, **kwargs):
+        self.textos.append(str(text))
+        return self._real.drawRightString(x, y, text, *args, **kwargs)
+
+    def showPage(self):
+        self.show_pages += 1
+        return self._real.showPage()
+
+
+def test_unifilar_multipagina_nao_falha_no_restore_state(tmp_path):
+    from reportlab.lib.pagesizes import A3, A4, landscape
+    from reportlab.pdfgen.canvas import Canvas as PdfCanvas
+    from pdf_unifilar import desenhar_diagrama_unifilar
+
+    # Caso 1: A4 paisagem com 2 quadros (12 + 10 circuitos)
+    quadros2 = [
+        {"id": 1, "tipo": "quadro", "rotulo": "QGBT"},
+        {"id": 2, "tipo": "quadro_parcial", "rotulo": "QP1"},
+    ]
+    circs2 = [
+        {"id": i, "numero": i, "nome": f"C{i}", "fase": "monofasico", "fases": ["L1"], "quadro_id": 1 if i <= 12 else 2}
+        for i in range(1, 23)
+    ]
+    w_a4_l, h_a4_l = landscape(A4)
+    c1 = PdfCanvas(str(tmp_path / "dois_quadros.pdf"), pagesize=(w_a4_l, h_a4_l))
+    paginas = desenhar_diagrama_unifilar(c1, w_a4_l, h_a4_l, circs2, {}, quadros=quadros2)
+    c1.save()
+    assert paginas >= 2
+
+    # Caso 2: 3 quadros de 15 circuitos em A4 paisagem, A4 retrato e A3 paisagem
+    quadros3 = [
+        {"id": 1, "tipo": "quadro", "rotulo": "QGBT"},
+        {"id": 2, "tipo": "quadro_parcial", "rotulo": "QP1"},
+        {"id": 3, "tipo": "quadro_parcial", "rotulo": "QP2"},
+    ]
+    circs3 = [
+        {"id": i, "numero": i, "nome": f"Circ{i}", "fase": "monofasico", "fases": ["L1"], "quadro_id": ((i - 1) // 15) + 1}
+        for i in range(1, 46)
+    ]
+    for idx, (larg, alt) in enumerate([landscape(A4), A4, landscape(A3)]):
+        c = PdfCanvas(str(tmp_path / f"tres_quadros_{idx}.pdf"), pagesize=(larg, alt))
+        p = desenhar_diagrama_unifilar(c, larg, alt, circs3, {}, quadros=quadros3)
+        c.save()
+        assert p >= 2
+
+
+def test_unifilar_quadro_unico_30_circuitos_nao_omite_nenhum(tmp_path):
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.pdfgen.canvas import Canvas as PdfCanvas
+    from pdf_unifilar import desenhar_diagrama_unifilar
+
+    w, h = landscape(A4)
+    quadros = [{"id": 1, "tipo": "quadro", "rotulo": "QGBT"}]
+    circs = [
+        {"id": i, "numero": i, "nome": f"Carga {i}", "fase": "monofasico", "fases": ["L1"], "quadro_id": 1}
+        for i in range(1, 31)
+    ]
+    resultados = {
+        i: {"disjuntor_recomendado_a": 16, "cabo_recomendado_mm2": 2.5, "potencia_total_w": 500}
+        for i in range(1, 31)
+    }
+    real = PdfCanvas(str(tmp_path / "30_circuitos.pdf"), pagesize=(w, h))
+    spy = _PdfCanvasSpy(real)
+    paginas = desenhar_diagrama_unifilar(spy, w, h, circs, resultados, quadros=quadros)
+    real.save()
+
+    assert paginas >= 2
+    for i in range(1, 31):
+        assert any(t.startswith(f"CIRC {i} - ") for t in spy.textos), f"Circuito {i} omitido no unifilar"
+
+
+def test_unifilar_cabos_por_fase_disjuntor_geral_e_diferencial(tmp_path):
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.pdfgen.canvas import Canvas as PdfCanvas
+    from pdf_unifilar import desenhar_diagrama_unifilar
+
+    w, h = landscape(A4)
+    quadros = [{"id": 1, "tipo": "quadro", "rotulo": '{"nome": "QGBT", "tipo_fase": "trifasico"}'}]
+    circs = [
+        {"id": 1, "numero": 1, "nome": "Luz", "fase": "monofasico", "fases": ["L1"], "quadro_id": 1},
+        {"id": 2, "numero": 2, "nome": "Termo", "fase": "bifasico", "fases": ["L1", "L2"], "quadro_id": 1},
+        {"id": 3, "numero": 3, "nome": "Bomba", "fase": "trifasico", "fases": ["L1", "L2", "L3"], "quadro_id": 1},
+    ]
+    # Carga alta na fase L1 (11000 + 1000 + 1000 = 13000 W => ~59,5 A => DG 63 A => DR 63 A)
+    resultados = {
+        1: {"disjuntor_recomendado_a": 10, "cabo_recomendado_mm2": 1.5, "potencia_total_w": 11000},
+        2: {"disjuntor_recomendado_a": 20, "cabo_recomendado_mm2": 4.0, "potencia_total_w": 2000},
+        3: {"disjuntor_recomendado_a": 25, "cabo_recomendado_mm2": 4.0, "potencia_total_w": 3000},
+    }
+    real = PdfCanvas(str(tmp_path / "fases_e_dg.pdf"), pagesize=(w, h))
+    spy = _PdfCanvasSpy(real)
+    desenhar_diagrama_unifilar(spy, w, h, circs, resultados, quadros=quadros)
+    real.save()
+
+    assert "1#1.5(1.5)mm²" in spy.textos
+    assert "2#4(4)mm²" in spy.textos
+    assert "3#4(4)mm²" in spy.textos
+    assert "Alimentação: 3P+N+PE ~ 380V/220V 50Hz" in spy.textos
+    assert "63 A" in spy.textos
+    assert "3#16(16)" in spy.textos
