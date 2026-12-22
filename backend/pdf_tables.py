@@ -10,6 +10,7 @@ from pdf_utils import (
     PRETO,
     cortar_texto as _cortar_texto,
     nome_legivel as _nome_legivel,
+    numeros_de_circuito,
     texto_fase as _fase,
     valor as _valor,
 )
@@ -81,11 +82,12 @@ def _desenhar_tabela_circuitos_completa(canvas, largura, altura, circuitos, resu
     estilo, estilo_cab = _estilo_tabela_qgbt()
     cabecalho = ["Nº", "Potência\\n(VA)", "Corrente\\n(A)", "Fase", "Disj.\\n(A)", "Cabo\\n(mm²)", "Comp.\\n(m)", "Queda\\n(%)", "Quadro", "Descrição"]
     dados = [[Paragraph(c.replace("\\n", "<br/>"), estilo_cab) for c in cabecalho]]
+    numeros = numeros_de_circuito(circuitos)
     for indice, circuito in enumerate(circuitos or [], start=1):
         resultado = _resultado_para_circuito(circuito, resultados)
         cabo = resultado.get("cabo_recomendado_mm2", _valor(circuito, "cabo_bitola_mm2"))
         dados.append([
-            _numero_curto(_valor(circuito, "numero", indice)),
+            _numero_curto(numeros.get(_valor(circuito, "id"), indice)),
             _numero_curto(resultado.get("potencia_total_w")),
             _numero(resultado.get("corrente_a"), 2),
             _fase(_valor(circuito, "fase"), _valor(circuito, "fases")),

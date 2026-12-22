@@ -10,12 +10,19 @@ from pdf_utils import (
     PRETO,
     cortar_texto as _cortar,
     fases_validas as _fases_validas,
+    numeros_de_circuito,
     texto_fase as _texto_fase,
     valor as _valor,
 )
 
 DISJUNTORES_GERAIS_PADRAO = (16, 20, 25, 32, 40, 50, 63, 80, 100, 125)
 DIFERENCIAIS_PADRAO = (25, 40, 63, 80, 100, 125)
+# Configuração por omissão do DPS (polos · Uc · Imax) consoante a alimentação.
+DPS_POR_TIPO_FASE = {
+    "monofasico": ("1P+N", "275V", "45kA"),
+    "bifasico": ("2P", "275V", "45kA"),
+    "trifasico": ("3P+N", "275V", "45kA"),
+}
 
 
 def _numero_fases(fase, fases=None):
@@ -66,14 +73,15 @@ def _desenhar_disjuntor_vertical(canvas, x, y, amperagem):
     canvas.drawCentredString(x, y + 6.5, f"{_texto_numero(amperagem)} A")
 
 
-def _desenhar_ramificacao(canvas, x_bus, y, circuito, resultado, escala=1.0):
+def _desenhar_ramificacao(canvas, x_bus, y, circuito, resultado, escala=1.0, numero=None):
     fase_raw = _valor(circuito, "fase")
     fases_raw = _valor(circuito, "fases")
     fase = _texto_fase(fase_raw, fases_raw)
     n_fases = _numero_fases(fase_raw, fases_raw)
     amperagem = _valor(resultado, "disjuntor_recomendado_a") or _valor(circuito, "disjuntor_amperagem")
     cabo = _valor(resultado, "cabo_recomendado_mm2") or _valor(circuito, "cabo_bitola_mm2")
-    numero = _valor(circuito, "numero")
+    if numero is None:
+        numero = _valor(circuito, "numero")
     nome = _valor(circuito, "nome", "Circuito")
     nome = _cortar(nome, 90, tamanho=7)
 
@@ -100,7 +108,7 @@ def _desenhar_ramificacao(canvas, x_bus, y, circuito, resultado, escala=1.0):
     )
 
 
-def _desenhar_dps(canvas, x, y, dps_texto=None):
+def _desenhar_dps(canvas, x, y, dps_texto=None, tipo_fase="trifasico"):
     canvas.setLineWidth(0.7)
     canvas.rect(x - 4, y - 10, 8, 20, stroke=1, fill=0)
     canvas.line(x - 3, y + 5, x + 3, y - 4)
@@ -111,7 +119,7 @@ def _desenhar_dps(canvas, x, y, dps_texto=None):
     canvas.drawString(x + 8, y + 4, "DPS")
     partes = [p for p in str(dps_texto or "").split() if p][:3]
     if not partes:
-        partes = ["4x11", "275V", "45kA"]
+        partes = list(DPS_POR_TIPO_FASE.get(tipo_fase, DPS_POR_TIPO_FASE["trifasico"]))
     for idx, linha in enumerate(partes):
         canvas.drawString(x + 8, y - 4 - idx * 8, _cortar(linha, 45, tamanho=6))
 
@@ -164,6 +172,24 @@ def _texto_alimentacao_cabecalho(tipo_fase):
     return "Alimentação: 3P+N+PE ~ 380V/220V 50Hz"
 
 
+def _fator_simultaneidade(n_circuitos):
+    """Fator de diversidade nominal (RDF) da IEC 61439-1 pelo número de circuitos.
+
+    2–3 circuitos: 0,9 · 4–5: 0,8 · 6–9: 0,7 · 10 ou mais: 0,6 (1 circuito: 1,0).
+    Aproximação genérica — o valor final do disjuntor geral deve ser validado
+    face à potência contratada.
+    """
+    if n_circuitos >= 10:
+        return 0.6
+    if n_circuitos >= 6:
+        return 0.7
+    if n_circuitos >= 4:
+        return 0.8
+    if n_circuitos >= 2:
+        return 0.9
+    return 1.0
+
+
 def _escolher_disjuntor_geral(circuitos, resultados, disjuntor_geral=None):
     if disjuntor_geral is not None and float(disjuntor_geral) > 0:
         return float(disjuntor_geral)
@@ -171,6 +197,7 @@ def _escolher_disjuntor_geral(circuitos, resultados, disjuntor_geral=None):
         return 32.0
 
     maior_circuito = 0.0
+    circuitos_com_carga = 0
     potencia_por_fase = {"L1": 0.0, "L2": 0.0, "L3": 0.0}
     for c in circuitos:
         res = resultados.get(_valor(c, "id"), {})
@@ -181,12 +208,14 @@ def _escolher_disjuntor_geral(circuitos, resultados, disjuntor_geral=None):
             maior_circuito = dj
         potencia = float(_valor(res, "potencia_total_w", 0) or 0)
         if potencia > 0:
+            circuitos_com_carga += 1
             fases = _fases_validas(_valor(c, "fase"), _valor(c, "fases"))
             quota = potencia / len(fases)
             for f in fases:
                 potencia_por_fase[f] += quota
 
     corrente_carga = max(potencia_por_fase.values()) / (220.0 * 0.95)
+    corrente_carga *= _fator_simultaneidade(circuitos_com_carga)
     requisito = max(corrente_carga, maior_circuito)
     if requisito <= 0:
         return 32.0
@@ -230,7 +259,7 @@ def _desenhar_cabecalho_unifilar(canvas, largura_desenho, margem, altura_pagina,
     canvas.drawString(margem, altura_pagina - margem - 14, _texto_alimentacao_cabecalho(tipo_fase))
 
 
-def _desenhar_caixa_quadro(canvas, quadro, grupo, x_caixa, x_bus, caixa_top, caixa_bottom, resultados, sufixo_nome=None):
+def _desenhar_caixa_quadro(canvas, quadro, grupo, x_caixa, x_bus, caixa_top, caixa_bottom, resultados, sufixo_nome=None, numeros=None):
     barramento_top = caixa_top - 24
     barramento_bottom = caixa_bottom + 20
     nome_quadro = _nome_quadro(quadro) or (
@@ -258,13 +287,16 @@ def _desenhar_caixa_quadro(canvas, quadro, grupo, x_caixa, x_bus, caixa_top, cai
             resultado = resultados.get(_valor(circuito, "id"), {})
             if not isinstance(resultado, dict):
                 resultado = {}
-            _desenhar_ramificacao(canvas, x_bus, y, circuito, resultado)
+            _desenhar_ramificacao(
+                canvas, x_bus, y, circuito, resultado,
+                numero=(numeros or {}).get(_valor(circuito, "id")),
+            )
     else:
         canvas.setFont("Helvetica", 7)
         canvas.drawString(x_bus + 12, (barramento_top + barramento_bottom) / 2, "Sem circuitos")
 
 
-def _desenhar_alimentacao(canvas, x_caixa, x_bus, y_top, disjuntor_geral, diferencial, cabo_alimentacao="3#6(6)", dps_texto=None):
+def _desenhar_alimentacao(canvas, x_caixa, x_bus, y_top, disjuntor_geral, diferencial, cabo_alimentacao="3#6(6)", dps_texto=None, tipo_fase="trifasico"):
     y_alimentacao = y_top - 154
     canvas.setLineWidth(0.8)
     canvas.line(x_caixa - 42, y_alimentacao, x_caixa + 25, y_alimentacao)
@@ -281,7 +313,7 @@ def _desenhar_alimentacao(canvas, x_caixa, x_bus, y_top, disjuntor_geral, difere
     canvas.drawCentredString(x_caixa + 80.5, y_alimentacao + 3, f"{_texto_numero(diferencial)} A")
     canvas.drawCentredString(x_caixa + 80.5, y_alimentacao - 5, "DR")
     canvas.line(x_caixa + 91, y_alimentacao, x_bus, y_alimentacao)
-    _desenhar_dps(canvas, x_caixa + 64, y_alimentacao - 38, dps_texto=dps_texto)
+    _desenhar_dps(canvas, x_caixa + 64, y_alimentacao - 38, dps_texto=dps_texto, tipo_fase=tipo_fase)
 
 
 def desenhar_diagrama_unifilar(
@@ -336,6 +368,7 @@ def desenhar_diagrama_unifilar(
     altura_disponivel = y_top_pagina - y_bottom
 
     tipo_fase_principal = _tipo_fase_quadro_principal(quadros)
+    numeros = numeros_de_circuito(circuitos)
     disjuntor_geral = _escolher_disjuntor_geral(circuitos, resultados, disjuntor_geral)
     diferencial = _escolher_diferencial(disjuntor_geral, diferencial)
     cabo_alim_texto = _escolher_cabo_alimentacao(disjuntor_geral, tipo_fase_principal, cabo_alimentacao)
@@ -407,7 +440,7 @@ def desenhar_diagrama_unifilar(
             _desenhar_caixa_quadro(
                 canvas, quadros[i], grupo_bloco,
                 x_caixa, x_bus, y_caixa_top, caixa_bottom, resultados,
-                sufixo_nome=sufixo_nome,
+                sufixo_nome=sufixo_nome, numeros=numeros,
             )
             y_caixa_top = y_caixa_top - altura_caixa
 
@@ -416,6 +449,7 @@ def desenhar_diagrama_unifilar(
             _desenhar_alimentacao(
                 canvas, x_caixa, x_bus, y_top, disjuntor_geral, diferencial,
                 cabo_alimentacao=cabo_alim_texto, dps_texto=dps_texto,
+                tipo_fase=tipo_fase_principal,
             )
 
         canvas.setFont("Helvetica", 6)

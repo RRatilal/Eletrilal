@@ -13,10 +13,13 @@ import models
 from database import get_db
 from electrical import calculator, validator
 from electrical.phases import (
+    FASES_REDE,
     balancear_por_fase,
+    distribuir_potencia_por_fase,
     fases_por_tipo,
     numero_fases_por_tipo,
     tensao_efetiva_por_tipo,
+    tipo_fase_do_quadro,
     tipo_por_fases,
 )
 from electrical.routing import (
@@ -25,11 +28,15 @@ from electrical.routing import (
     calcular_circuitos_agrupados,
     calcular_comprimento_max_circuito,
 )
+from routers.projects import proximo_numero_circuito
 
 # ─── Constantes para Divisão Automática de Circuitos ────────────────────────
 LIMIAR_CARGA_EXCLUSIVA_W = 2200    # ~10A — cargas acima viram TUE
 LIMIAR_BIFASICO_SUGERIDO_W = 5000  # cargas muito altas sugerem bifásico
-PALAVRAS_AREA_MOLHADA = ["cozinha", "w.c", "wc", "lavab", "lavandaria", "varanda", "banho"]
+PALAVRAS_AREA_MOLHADA = [
+    "cozinha", "w.c", "wc", "lavab", "lavandaria", "varanda", "banho",
+    "sanit", "i.s.", "duche", "terraço", "terraco",
+]
 
 router = APIRouter(tags=["dimensionamento"])
 
@@ -84,6 +91,69 @@ def _distribuir_em_circuitos(componentes: list, potencia_max_por_circuito: float
     return grupos
 
 
+def _potencia(componentes) -> float:
+    return sum((c.potencia_w or 0.0) for c in componentes)
+
+
+def _distribuir_por_divisao(componentes: list, potencia_max_por_circuito: float, divisao_de) -> list:
+    """
+    Agrupa componentes em circuitos mantendo cada divisão junta sempre que cabe.
+
+    As divisões são encaixadas inteiras (first-fit decrescente pela potência);
+    só uma divisão que sozinha excede o teto é repartida por potência.
+    """
+    por_divisao = {}
+    for comp in componentes:
+        por_divisao.setdefault(divisao_de(comp), []).append(comp)
+
+    blocos = []
+    for lista in por_divisao.values():
+        if _potencia(lista) > potencia_max_por_circuito:
+            blocos.extend(_distribuir_em_circuitos(lista, potencia_max_por_circuito))
+        else:
+            blocos.append(lista)
+
+    grupos, cargas = [], []
+    for bloco in sorted(blocos, key=lambda b: -_potencia(b)):
+        p = _potencia(bloco)
+        for i, carga in enumerate(cargas):
+            if carga + p <= potencia_max_por_circuito:
+                grupos[i].extend(bloco)
+                cargas[i] += p
+                break
+        else:
+            grupos.append(list(bloco))
+            cargas.append(p)
+    return grupos
+
+
+def _quadro_principal(quadros: list):
+    """Quadro a que a divisão automática associa os circuitos: o QGBT sem quadro pai."""
+    def sem_pai(q):
+        try:
+            dados = json.loads(q.rotulo or "{}")
+        except (TypeError, ValueError):
+            return True
+        return not (isinstance(dados, dict) and dados.get("quadro_pai_id"))
+
+    for criterio in (
+        lambda q: q.tipo == "quadro" and sem_pai(q),
+        lambda q: q.tipo == "quadro",
+        lambda q: True,
+    ):
+        candidato = next((q for q in quadros if criterio(q)), None)
+        if candidato is not None:
+            return candidato
+    return None
+
+
+def _escolher_fases(fase_sugerida: str, fases_quadro: list, carga_por_fase: dict):
+    """Fases menos carregadas do quadro para um novo circuito (equilíbrio guloso)."""
+    n = 2 if fase_sugerida == "bifasico" and len(fases_quadro) >= 2 else 1
+    escolhidas = sorted(fases_quadro, key=lambda f: (carga_por_fase[f], f))[:n]
+    return ("bifasico" if n == 2 else "monofasico"), sorted(escolhidas)
+
+
 def _detect_circuit_type(componentes):
     """Deteta o tipo de circuito de forma conservadora mesmo em circuitos mistos.
 
@@ -98,6 +168,11 @@ def _detect_circuit_type(componentes):
     if tem_lampada:
         return "lighting"
     return "specific"
+
+
+def _eh_circuito_dedicado(componentes):
+    """Circuito com uma única tomada (TUE): não lhe cabe o limite de uso geral."""
+    return sum(1 for comp in componentes if _eh_tomada(comp.tipo)) == 1
 
 
 def _compute_dimensioning(
@@ -142,6 +217,7 @@ def _compute_dimensioning(
     num_fases = numero_fases_por_tipo(fase)
 
     circuitType = _detect_circuit_type(componentes)
+    dedicado = circuitType == "sockets" and _eh_circuito_dedicado(componentes)
 
     # Usar queda de tensão máxima personalizada do circuito, se definida
     queda_max = getattr(circuito, "queda_tensao_max_pct", None)
@@ -155,6 +231,7 @@ def _compute_dimensioning(
         grouping_factor=agrupados,
         queda_tensao_max_pct=queda_max if queda_max and queda_max > 0 else None,
         phases=num_fases,
+        dedicated=dedicado,
     )
 
     if persistir:
@@ -163,7 +240,8 @@ def _compute_dimensioning(
         if commit:
             db.commit()
 
-    validacao = validator.validar_potencia_circuito(potencia_total)
+    tipo_validacao = "tomadas" if circuitType == "sockets" and not dedicado else circuitType
+    validacao = validator.validar_potencia_circuito(potencia_total, tipo_validacao)
 
     fca_val = calculator.get_grouping_factor(agrupados)
     fct_val = calculator.get_temperature_factor(temperatura)
@@ -178,6 +256,7 @@ def _compute_dimensioning(
         "fase": fase,
         "fases": fases_por_tipo(circuito),
         "circuitType": circuitType,
+        "dedicado": dedicado,
         "fca": fca_val,
         "fct": fct_val,
         "comprimento_m": round(comprimento_m, 2),
@@ -363,6 +442,9 @@ def dividir_circuitos_automatico(project_id: int, db: Session = Depends(get_db))
         except Exception:
             continue
 
+    def divisao_de(comp):
+        return _encontrar_room_do_componente(comp, rooms_shapely)
+
     lampadas = [c for c in componentes if _eh_lampada(c.tipo)]
     tomadas = [c for c in componentes if _eh_tomada(c.tipo)]
 
@@ -371,51 +453,101 @@ def dividir_circuitos_automatico(project_id: int, db: Session = Depends(get_db))
 
     tomadas_por_area = {"seca": [], "molhada": []}
     for comp in tomadas_gerais:
-        nome_divisao = _encontrar_room_do_componente(comp, rooms_shapely)
+        nome_divisao = divisao_de(comp)
         area = _area_da_divisao(nome_divisao) if nome_divisao else "seca"
         tomadas_por_area[area].append(comp)
 
-    circuitos_criados = []
-
-    def _criar_circuito_e_atribuir(nome, componentes_grupo, fase="monofasico"):
-        circuito = models.Circuit(project_id=project_id, nome=nome, fase=fase)
-        db.add(circuito)
-        db.flush()
-        for comp in componentes_grupo:
-            comp.circuit_id = circuito.id
-        circuitos_criados.append(circuito)
-        return circuito
-
-    # Iluminação
-    grupos_luz = _distribuir_em_circuitos(lampadas, LIMIAR_CARGA_EXCLUSIVA_W)
+    # 1. Planear os circuitos (nome, componentes, fase sugerida) pela ordem de criação.
+    #    Cada divisão fica num só circuito sempre que cabe no teto de potência.
+    planos = []
+    grupos_luz = _distribuir_por_divisao(lampadas, LIMIAR_CARGA_EXCLUSIVA_W, divisao_de)
     for i, grupo in enumerate(grupos_luz, start=1):
         nome = f"[Auto] Iluminação {i}" if len(grupos_luz) > 1 else "[Auto] Iluminação"
-        _criar_circuito_e_atribuir(nome, grupo, fase="monofasico")
+        planos.append((nome, grupo, "monofasico"))
 
-    # TUG por área
     for area, lista in tomadas_por_area.items():
         if not lista:
             continue
         rotulo_area = "Área Seca" if area == "seca" else "Área Molhada"
-        grupos = _distribuir_em_circuitos(lista, LIMIAR_CARGA_EXCLUSIVA_W)
+        grupos = _distribuir_por_divisao(lista, LIMIAR_CARGA_EXCLUSIVA_W, divisao_de)
         for i, grupo in enumerate(grupos, start=1):
             nome = f"[Auto] TUG {rotulo_area} {i}" if len(grupos) > 1 else f"[Auto] TUG {rotulo_area}"
-            _criar_circuito_e_atribuir(nome, grupo, fase="monofasico")
+            planos.append((nome, grupo, "monofasico"))
 
-    # TUE exclusivas
     for comp in tomadas_exclusivas:
         potencia = comp.potencia_w or 0.0
         fase_sugerida = "bifasico" if potencia > LIMIAR_BIFASICO_SUGERIDO_W else "monofasico"
         rotulo_comp = comp.rotulo or f"Componente {comp.id}"
-        nome = f"[Auto] TUE — {rotulo_comp}"
-        _criar_circuito_e_atribuir(nome, [comp], fase=fase_sugerida)
+        planos.append((f"[Auto] TUE — {rotulo_comp}", [comp], fase_sugerida))
+
+    # 2. Associar ao quadro principal e distribuir pelas fases que ele tem,
+    #    começando pelos circuitos mais carregados (equilíbrio guloso).
+    quadros = db.query(models.Component).filter(
+        models.Component.project_id == project_id,
+        models.Component.tipo.in_(("quadro", "quadro_parcial")),
+    ).all()
+    quadro = _quadro_principal(quadros)
+    fases_por_plano = {}
+    aviso_quadro = None
+    if quadro is not None:
+        fases_quadro = list(FASES_REDE[:numero_fases_por_tipo(tipo_fase_do_quadro(quadro))])
+        carga = {fase: 0.0 for fase in fases_quadro}
+        existentes = db.query(models.Circuit).filter(
+            models.Circuit.project_id == project_id,
+            models.Circuit.quadro_id == quadro.id,
+        ).all()
+        if existentes:
+            potencia_por_circuito = {}
+            for comp in db.query(models.Component).filter(
+                models.Component.circuit_id.in_([c.id for c in existentes])
+            ).all():
+                potencia_por_circuito[comp.circuit_id] = potencia_por_circuito.get(comp.circuit_id, 0.0) + (comp.potencia_w or 0.0)
+            for circ in existentes:
+                for fase, valor in distribuir_potencia_por_fase(potencia_por_circuito.get(circ.id, 0.0), circ).items():
+                    if fase in carga:
+                        carga[fase] += valor
+        for indice in sorted(range(len(planos)), key=lambda i: -_potencia(planos[i][1])):
+            fase, fases = _escolher_fases(planos[indice][2], fases_quadro, carga)
+            potencia = _potencia(planos[indice][1])
+            for f in fases:
+                carga[f] += potencia / len(fases)
+            fases_por_plano[indice] = (fase, fases)
+    else:
+        aviso_quadro = (
+            "O projeto ainda não tem quadro: os circuitos ficaram sem quadro atribuído. "
+            "Coloque um quadro na planta e associe-os no painel de circuitos."
+        )
+
+    # 3. Criar os circuitos, numerados a seguir aos já existentes.
+    circuitos_criados = []
+    numero = proximo_numero_circuito(db, project_id)
+    for indice, (nome, grupo, fase_sugerida) in enumerate(planos):
+        fase, fases = fases_por_plano.get(indice, (fase_sugerida, None))
+        circuito = models.Circuit(
+            project_id=project_id,
+            nome=nome,
+            numero=numero,
+            fase=fase,
+            fases=fases,
+            quadro_id=quadro.id if quadro is not None else None,
+        )
+        db.add(circuito)
+        db.flush()
+        for comp in grupo:
+            comp.circuit_id = circuito.id
+        circuitos_criados.append(circuito)
+        numero += 1
 
     db.commit()
 
     return {
         "project_id": project_id,
         "total_circuitos_criados": len(circuitos_criados),
-        "circuitos": [{"id": c.id, "nome": c.nome, "fase": c.fase} for c in circuitos_criados],
+        "circuitos": [
+            {"id": c.id, "nome": c.nome, "numero": c.numero, "fase": c.fase, "fases": c.fases, "quadro_id": c.quadro_id}
+            for c in circuitos_criados
+        ],
+        "quadro_id": quadro.id if quadro is not None else None,
         "resumo": {
             "iluminacao": len(lampadas),
             "tug_seca": len(tomadas_por_area["seca"]),
@@ -423,6 +555,7 @@ def dividir_circuitos_automatico(project_id: int, db: Session = Depends(get_db))
             "tue_exclusivas": len(tomadas_exclusivas),
         },
         "aviso_potencia": aviso_potencia,
+        "aviso_quadro": aviso_quadro,
     }
 
 
@@ -437,6 +570,7 @@ class _DimItem(BaseModel):
     voltageDrop_percentage: float
     warnings: List[str] = []
     fases: List[str] = []
+    dedicado: bool = False
 
 
 class _DimError(BaseModel):
@@ -508,6 +642,7 @@ def dimensionar_todos_circuitos(
                 voltageDrop_percentage=dim["queda_tensao_pct"],
                 warnings=dim["avisos"],
                 fases=dim["fases"],
+                dedicado=dim["dedicado"],
             ))
         except Exception as e:
             resultados.append(_DimError(

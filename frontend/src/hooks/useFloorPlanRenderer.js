@@ -245,13 +245,12 @@ export function useFloorPlanRenderer(fabricCanvasRef, geometriaRef, floorPlanGro
 
       const w = Math.max(maxX - minX, 1);
       const h = Math.max(maxY - minY, 1);
-      obj.set({
-        left: minX,
-        top: minY,
-        width: w,
-        height: h,
-        pathOffset: new fabric.Point(w / 2, h / 2),
-      });
+      // Os pontos do path estão em coordenadas absolutas do canvas: o pathOffset
+      // tem de ser o centro da caixa nesse espaço (e não w/2, h/2), senão o cabo
+      // é desenhado deslocado de (minX, minY) após arrastar um componente.
+      const centro = new fabric.Point(minX + w / 2, minY + h / 2);
+      obj.set({ width: w, height: h, pathOffset: centro });
+      obj.setPositionByOrigin(centro, "center", "center");
       obj.setCoords();
     });
     canvas.requestRenderAll();
@@ -580,18 +579,23 @@ export function useFloorPlanRenderer(fabricCanvasRef, geometriaRef, floorPlanGro
     });
     rect.data = { roomId: room.id };
 
-    // Adicionar label
-    const label = new fabric.Text(room.nome || "Divisão", {
+    // Rótulo no centro da divisão, com a largura dela (quebra de linha) para não
+    // alargar o grupo: o handler de "modified" lê a posição da divisão em
+    // grupo.left/top. Antes o rótulo ficava na origem (0,0) do mundo e o grupo
+    // era depois deslocado, arrastando o retângulo para fora da planta.
+    const label = new fabric.Textbox(room.nome || "Divisão", {
+      width: Math.max(width - 6, 10),
       fontSize: 12,
       fill: "#ffa62b",
       fontWeight: "bold",
+      textAlign: "center",
       originX: "center",
       originY: "center",
-      top: 0,
+      left: left + width / 2,
+      top: top + height / 2,
     });
 
     const group = new fabric.Group([rect, label], {
-      left: rect.left, top: rect.top,
       selectable: true, evented: true,
     });
     group.data = { roomId: room.id };
@@ -601,7 +605,12 @@ export function useFloorPlanRenderer(fabricCanvasRef, geometriaRef, floorPlanGro
     }
 
     canvas.add(group);
-  }, [fabricCanvasRef]);
+    // Logo acima da planta e por baixo dos componentes: uma divisão por cima
+    // taparia os cliques nos símbolos que estão dentro dela.
+    const planta = floorPlanGroupRef.current;
+    const indicePlanta = planta ? canvas.getObjects().indexOf(planta) : -1;
+    if (indicePlanta >= 0) canvas.moveObjectTo(group, indicePlanta + 1);
+  }, [fabricCanvasRef, floorPlanGroupRef]);
 
   /**
    * Limpa o canvas (remove todos os objetos, exceto o fundo).

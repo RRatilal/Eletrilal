@@ -72,3 +72,31 @@ def texto_fase(fase, fases=None):
     """Texto das fases para tabelas e diagramas, ex.: ``"L1-L2"``."""
     validas = fases_validas(fase, fases)
     return "-".join(validas) if validas else "—"
+
+
+def numeros_de_circuito(circuitos):
+    """Número de exibição de cada circuito, indexado pelo ``id``.
+
+    Mantém o ``numero`` gravado; circuitos sem número (legados ou criados
+    antes da numeração automática) recebem números seguidos a partir do maior
+    existente, pela ordem da lista — a tabela e o unifilar usam a mesma função
+    para ficarem coerentes.
+    """
+    circuitos = list(circuitos or [])
+    usados = []
+    for c in circuitos:
+        n = valor(c, "numero")
+        try:
+            if n not in (None, ""):
+                usados.append(int(n))
+        except (TypeError, ValueError):
+            pass
+    proximo = max(usados, default=0) + 1
+    numeros = {}
+    for c in circuitos:
+        n = valor(c, "numero")
+        if n in (None, ""):
+            n = proximo
+            proximo += 1
+        numeros[valor(c, "id")] = n
+    return numeros

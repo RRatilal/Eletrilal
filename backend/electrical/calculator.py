@@ -167,6 +167,7 @@ def calculateCircuit(
     cos_phi: float = 0.95,
     queda_tensao_max_pct: float = None,
     phases: int = 1,
+    dedicated: bool = False,
 ) -> CircuitResult:
     """
     Size an electrical circuit per RTIEBT / IEC 60364 / NBR 5410.
@@ -178,6 +179,10 @@ def calculateCircuit(
         D. Cable capacity Iz (Method B1 RTIEBT: 2 or 3 loaded conductors)
         E. Effective Iz = Iz × FCA × FCT > In
         F. Voltage drop ≤ max_queda_pct or 3% (lighting) / 5% (other)
+
+    ``dedicated`` marca um circuito de tomada dedicada (TUE): mantém os
+    mínimos de tomadas, mas não recebe o aviso do limite de uso geral.
+    Os avisos devolvidos estão em português (texto apresentado na UI).
     """
     if phases not in (1, 2, 3):
         raise ValueError("phases must be 1, 2, or 3.")
@@ -192,7 +197,7 @@ def calculateCircuit(
             breaker_A=10.0,
             cableSection_mm2=MIN_SECTION.get(circuitType, 1.5),
             voltageDrop_percentage=0.0,
-            warnings=["Invalid power or voltage. Check parameters."],
+            warnings=["Potência ou tensão inválida. Verifique os parâmetros do circuito."],
         )
 
     if cos_phi <= 0:
@@ -217,9 +222,9 @@ def calculateCircuit(
     max_breaker = float(BREAKERS_IEC_60898[-1])
     if Ib > max_breaker:
         warnings.append(
-            f"Design current {Ib:.1f}A exceeds the largest IEC 60898 breaker "
-            f"({max_breaker:.0f}A). The selected {In:.0f}A breaker will be "
-            "undersized. Consider splitting the circuit or using a higher-rated breaker."
+            f"A corrente de serviço ({Ib:.1f} A) excede o maior disjuntor IEC 60898 "
+            f"({max_breaker:.0f} A). O disjuntor de {In:.0f} A fica subdimensionado. "
+            "Considere dividir o circuito ou usar um aparelho de calibre superior."
         )
 
     # ─── Correction factors ────────────────────────────────────────────────
@@ -250,9 +255,9 @@ def calculateCircuit(
     if not section_found:
         chosen_section = iz_table[-1][0]
         warnings.append(
-            f"No available section satisfies Iz·FCA·FCT > {In}A. "
-            f"Using maximum ({chosen_section} mm²). "
-            "Consider reducing grouping or splitting the circuit."
+            f"Nenhuma secção disponível satisfaz Iz·FCA·FCT > {In} A. "
+            f"Usada a secção máxima ({chosen_section} mm²). "
+            "Considere reduzir o agrupamento ou dividir o circuito."
         )
 
     # ─── Step F: Voltage drop ──────────────────────────────────────────────
@@ -290,23 +295,23 @@ def calculateCircuit(
             )
         else:
             warnings.append(
-                f"Even with the largest section ({chosen_section} mm²), "
-                f"voltage drop ({voltage_drop:.2f}%) exceeds {max_voltage_drop_pct}%. "
-                "Consider moving the panel closer or splitting the circuit."
+                f"Mesmo com a maior secção ({chosen_section} mm²), a queda de tensão "
+                f"({voltage_drop:.2f} %) excede {max_voltage_drop_pct} %. "
+                "Considere aproximar o quadro ou dividir o circuito."
             )
             break
 
     # ─── Additional warnings ───────────────────────────────────────────────
     if grouping_factor > 2:
         warnings.append(
-            f"{grouping_factor} grouped circuits reduce conductor "
-            f"capacity (FCA = {FCA:.2f})."
+            f"{grouping_factor} circuitos agrupados reduzem a capacidade "
+            f"dos condutores (FCA = {FCA:.2f})."
         )
 
-    if circuitType == "sockets" and power_W > 2200:
+    if circuitType == "sockets" and not dedicated and power_W > 2200:
         warnings.append(
-            f"Power of {power_W:.0f}W exceeds the common limit "
-            "for general-purpose sockets (2200W). Consider splitting the circuit."
+            f"A potência ({power_W:.0f} W) excede o limite habitual para circuitos "
+            "de tomadas de uso geral (2200 W). Considere dividir o circuito."
         )
 
     return CircuitResult(

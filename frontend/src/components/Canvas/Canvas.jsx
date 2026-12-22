@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import * as fabric from "fabric";
 import { useFabricCanvas, ESCALA_PX_POR_METRO } from "../../hooks/useFabricCanvas";
 import { useCanvasCurveHandle } from "./useCanvasCurveHandle";
@@ -84,6 +84,8 @@ export default function Canvas({
 
   const desenhadasRoomsRef = useRef(new Set());
   const handleRoomModifiedRef = useRef(null);
+  // Encaminha sempre para o handler mais recente (as divisões vivem mais do que o render).
+  const onRoomModified = useCallback((grupo, w, h) => handleRoomModifiedRef.current?.(grupo, w, h), []);
 
   // ─── Duplicação de Componente com Clique Direito (Mouse Button 2) ───
   useEffect(() => {
@@ -161,7 +163,15 @@ export default function Canvas({
       });
     }
 
-    // 2. Desenhar componentes elétricos
+    // 2. Divisões: o limpar() acima apagou-as e o efeito incremental de rooms
+    // não volta a correr (rooms não mudou), por isso são redesenhadas aqui —
+    // antes dos componentes, para ficarem por baixo deles.
+    rooms.forEach((r) => {
+      desenharRoom(r, { onModified: onRoomModified });
+      desenhadasRoomsRef.current.add(r.id);
+    });
+
+    // 3. Desenhar componentes elétricos
     // Via ref: este efeito só corre quando a geometria muda, e um handleModified
     // capturado aqui ficaria obsoleto (undo gravaria o estado da abertura).
     const onCompModified = (grupo) => callbacksRef.current.handleModified?.(grupo);
@@ -184,10 +194,10 @@ export default function Canvas({
       }
     });
 
-    // 3. Desenhar conexões elétricas (cabos)
+    // 4. Desenhar conexões elétricas (cabos)
     conexoes.forEach((con) => desenharConexao(con, componentes));
 
-    // 4. Render único no fim
+    // 5. Render único no fim
     fabricCanvasRef.current?.requestRenderAll();
     
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -213,7 +223,7 @@ export default function Canvas({
     let alterou = false;
     rooms.forEach((r) => {
       if (!desenhadasRoomsRef.current.has(r.id)) {
-        desenharRoom(r, { onModified: handleRoomModifiedRef.current });
+        desenharRoom(r, { onModified: onRoomModified });
         desenhadasRoomsRef.current.add(r.id);
         alterou = true;
       }
@@ -222,7 +232,7 @@ export default function Canvas({
     if (alterou || existingRoomObjects.length !== currentRoomIds.size) {
       canvas.requestRenderAll();
     }
-  }, [pronto, rooms, desenharRoom, fabricCanvasRef]);
+  }, [pronto, rooms, desenharRoom, fabricCanvasRef, onRoomModified]);
 
   // ─── Sincronizar travamento da planta (lock/unlock) ───
   useEffect(() => {

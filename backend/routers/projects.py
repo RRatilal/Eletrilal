@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 import models
@@ -15,6 +16,14 @@ from dxf_parser import DXFParseError, extrair_geometria
 from electrical.phases import validar_fase_do_circuito
 
 router = APIRouter(tags=["projects"])
+
+
+def proximo_numero_circuito(db: Session, project_id: int) -> int:
+    """Próximo número de circuito livre no projeto (numeração sequencial)."""
+    maior = db.query(func.max(models.Circuit.numero)).filter(
+        models.Circuit.project_id == project_id
+    ).scalar()
+    return int(maior or 0) + 1
 
 
 # ---------- Projects ----------
@@ -157,7 +166,10 @@ def criar_circuito(project_id: int, payload: schemas.CircuitCreate, db: Session 
     if not quadro:
         raise HTTPException(status_code=422, detail="Quadro inválido para este projeto.")
     validar_fase_do_circuito(payload, quadro)
-    circuito = models.Circuit(project_id=project_id, **payload.model_dump())
+    dados = payload.model_dump()
+    if dados.get("numero") is None:
+        dados["numero"] = proximo_numero_circuito(db, project_id)
+    circuito = models.Circuit(project_id=project_id, **dados)
     db.add(circuito)
     db.commit()
     db.refresh(circuito)

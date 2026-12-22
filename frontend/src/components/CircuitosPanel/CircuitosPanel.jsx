@@ -4,6 +4,12 @@ import { useToast } from "../Toast/Toast";
 import NixieDisplay from "../NixieDisplay/NixieDisplay";
 import "./CircuitosPanel.css";
 
+const TIPOS_CIRCUITO = {
+  lighting: "Iluminação",
+  sockets: "Tomadas",
+  specific: "Específico",
+};
+
 function tensaoDe(circuito) {
   const quantidade = fasesDoCircuito(circuito).length;
   return quantidade > 1 ? "380V" : "220V";
@@ -95,7 +101,13 @@ export default function CircuitosPanel({
       if (!qId) throw new Error("Todo circuito deve estar associado a um quadro.");
       const quadro = quadrosDisponiveis.find((q) => Number(q.id) === qId);
       const permitidas = fasesPermitidas(tipoFaseDoQuadro(quadro));
-      const fasesAtualizadas = permitidas;
+      // Mantém as fases do circuito se o novo quadro as suportar; senão usa a
+      // primeira opção permitida (L1). Antes enviava todas as combinações
+      // permitidas, o que tornava trifásico qualquer circuito num quadro trifásico.
+      const circuito = circuitos.find((c) => c.id === circuitId);
+      const atuais = circuito ? fasesDoCircuito(circuito).join("-") : "";
+      const escolha = permitidas.includes(atuais) ? atuais : permitidas[0];
+      const fasesAtualizadas = escolha.split("-");
       const tipo = fasesAtualizadas.length === 1 ? "monofasico" : fasesAtualizadas.length === 2 ? "bifasico" : "trifasico";
       const atualizado = await api.atualizarCircuito(circuitId, { quadro_id: qId, fase: tipo, fases: fasesAtualizadas });
       onCircuitoAtualizado(atualizado);
@@ -116,6 +128,14 @@ export default function CircuitosPanel({
       if (parsed?.nome || parsed?.rotulo) return parsed.nome || parsed.rotulo;
     } catch {}
     return quadro.rotulo || (quadro.tipo === "quadro" ? "QGBT" : "QP");
+  }
+
+  function opcoesDeQuadro() {
+    return quadrosDisponiveis.map((q) => (
+      <option key={q.id} value={q.id}>
+        {nomeDoQuadro(q)} ({q.tipo === "quadro" ? "QGBT" : "QP"})
+      </option>
+    ));
   }
 
   const gruposCircuitos = quadrosDisponiveis.map((quadro) => ({
@@ -209,6 +229,9 @@ export default function CircuitosPanel({
       toast.success(`${resultado.total_circuitos_criados} circuitos criados automaticamente`);
       if (resultado.aviso_potencia) {
         toast.warning(resultado.aviso_potencia);
+      }
+      if (resultado.aviso_quadro) {
+        toast.warning(resultado.aviso_quadro);
       }
       // Recarregar componentes + circuitos do backend (circuit_ids foram alterados)
       if (resultado.total_circuitos_criados > 0) {
@@ -314,18 +337,7 @@ export default function CircuitosPanel({
                       onChange={(e) => atualizarCircuitoQuadro(c.id, e.target.value)}
                       title="Indicar quadro de alimentação"
                     >
-                      {quadrosDisponiveis.map((q) => {
-                        let nomeQ = q.tipo;
-                        try {
-                          const parsed = JSON.parse(q.rotulo);
-                          if (parsed?.nome) nomeQ = parsed.nome;
-                        } catch {}
-                        return (
-                          <option key={q.id} value={q.id}>
-                            {nomeQ} ({q.tipo === "quadro" ? "QGBT" : "QP"})
-                          </option>
-                        );
-                      })}
+                      {opcoesDeQuadro()}
                     </select>
                   </label>
                 </div>
@@ -464,6 +476,24 @@ export default function CircuitosPanel({
                     </button>
                     {expandida && (
                       <div className="circuit-card-body">
+                        {quadrosDisponiveis.length > 0 ? (
+                          <label className="dim-param">
+                            <span className="dim-param-label">Associar ao quadro</span>
+                            <select
+                              className="dim-param-input"
+                              value=""
+                              onChange={(e) => atualizarCircuitoQuadro(c.id, e.target.value)}
+                              title="Indicar quadro de alimentação"
+                            >
+                              <option value="" disabled>Escolher quadro…</option>
+                              {opcoesDeQuadro()}
+                            </select>
+                          </label>
+                        ) : (
+                          <div className="circuit-unassigned-warning">
+                            Coloque um quadro na planta para poder associar este circuito.
+                          </div>
+                        )}
                         <div className="circuit-card-actions">
                           <button
                             type="button"
@@ -513,13 +543,23 @@ Componentes já atribuídos manualmente não são alterados.`}
 
           {globalResults && (
             <div className="dim-global-results">
-              {globalResults.balanceamento?.map((b) => (
-                <div key={String(b.quadro_id)} className={`dim-global-card balance-${b.nivel}`}>
-                  <div className="dim-global-header"><strong>{b.quadro_nome}</strong><span>Desequilíbrio {b.desequilibrio_pct}%</span></div>
-                  <div className="dim-row"><span className="dim-label">L1 / L2 / L3</span><span className="dim-value">{b.correntes_a.L1} A / {b.correntes_a.L2} A / {b.correntes_a.L3} A</span></div>
-                  {b.nivel !== "ok" && <div className="aviso">⚠ Redistribua circuitos para reduzir o desequilíbrio.</div>}
-                </div>
-              ))}
+              {globalResults.balanceamento?.map((b) => {
+                const fases = b.fases_quadro?.length ? b.fases_quadro : ["L1", "L2", "L3"];
+                const monofasico = fases.length === 1;
+                return (
+                  <div key={String(b.quadro_id)} className={`dim-global-card balance-${b.nivel}`}>
+                    <div className="dim-global-header">
+                      <strong>{b.quadro_nome}</strong>
+                      <span>{monofasico ? "Monofásico" : `Desequilíbrio ${b.desequilibrio_pct}%`}</span>
+                    </div>
+                    <div className="dim-row">
+                      <span className="dim-label">{fases.join(" / ")}</span>
+                      <span className="dim-value">{fases.map((f) => `${b.correntes_a[f]} A`).join(" / ")}</span>
+                    </div>
+                    {b.nivel !== "ok" && <div className="aviso">⚠ Redistribua circuitos para reduzir o desequilíbrio.</div>}
+                  </div>
+                );
+              })}
               <div className="dim-global-summary">
                 <span className="dim-label">Total de circuitos</span>
                 <NixieDisplay value={globalResults.total_circuits} />
@@ -528,7 +568,7 @@ Componentes já atribuídos manualmente não são alterados.`}
                 <div key={r.circuito_id} className="dim-global-card">
                   <div className="dim-global-header">
                     <strong>{r.circuito_nome}</strong>
-                    <span className="circuit-type-badge">{r.circuitType}</span>
+                    <span className="circuit-type-badge">{r.dedicado ? "Tomada dedicada" : (TIPOS_CIRCUITO[r.circuitType] || r.circuitType)}</span>
                   </div>
                   {r.error ? (
                     <div className="aviso">⚠ {r.error}</div>

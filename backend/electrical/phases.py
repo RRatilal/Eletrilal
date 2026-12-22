@@ -99,15 +99,39 @@ def validar_fase_do_circuito(circuito, quadro):
         )
 
 
+def nome_do_quadro(quadro):
+    """Nome legível do quadro: o ``rotulo`` guarda JSON de configuração."""
+    rotulo = getattr(quadro, "rotulo", None)
+    if isinstance(rotulo, str) and rotulo.strip().startswith("{"):
+        try:
+            dados = json.loads(rotulo)
+            if isinstance(dados, dict) and (dados.get("nome") or dados.get("rotulo")):
+                return str(dados.get("nome") or dados.get("rotulo")).strip()
+        except (TypeError, ValueError):
+            pass
+    elif isinstance(rotulo, str) and rotulo.strip():
+        return rotulo.strip()
+    return "QP" if getattr(quadro, "tipo", None) == "quadro_parcial" else "QGBT"
+
+
 def balancear_por_fase(circuitos, resultados, quadros=None):
-    """Agrega potência e corrente por fase, agrupada por quadro."""
+    """Agrega potência e corrente por fase, agrupada por quadro.
+
+    O desequilíbrio só é calculado entre as fases que o quadro tem (um quadro
+    monofásico não tem fases a equilibrar). O grupo "Sem quadro atribuído"
+    só aparece quando há circuitos nessa situação.
+    """
     quadros = list(quadros or [])
     grupos = {getattr(q, "id", None): [] for q in quadros}
-    grupos.setdefault(None, [])
     for circuito in circuitos or []:
         grupos.setdefault(getattr(circuito, "quadro_id", None), []).append(circuito)
     saida = []
     for quadro_id, grupo in grupos.items():
+        quadro = next((q for q in quadros if getattr(q, "id", None) == quadro_id), None)
+        if quadro is None and not grupo:
+            continue
+        tipo_fase = tipo_fase_do_quadro(quadro) if quadro else "trifasico"
+        fases_quadro = list(FASES_REDE[:numero_fases_por_tipo(tipo_fase)])
         potencia = {fase: 0.0 for fase in FASES_REDE}
         for circuito in grupo:
             resultado = resultados.get(circuito.id, {}) or {}
@@ -115,15 +139,19 @@ def balancear_por_fase(circuitos, resultados, quadros=None):
             for fase, valor in distribuir_potencia_por_fase(p, circuito).items():
                 potencia[fase] += valor
         correntes = {fase: potencia[fase] / (TENSAO_MONOFASICA_V * COS_PHI_PADRAO) for fase in FASES_REDE}
-        media = sum(correntes.values()) / 3.0
-        maxima = max(correntes.values()) if correntes else 0.0
-        desequilibrio = ((maxima - media) / media * 100.0) if media > 0 else 0.0
+        correntes_quadro = [correntes[fase] for fase in fases_quadro]
+        media = sum(correntes_quadro) / len(fases_quadro)
+        maxima = max(correntes_quadro)
+        desequilibrio = (
+            (maxima - media) / media * 100.0
+            if len(fases_quadro) > 1 and media > 0 else 0.0
+        )
         nivel = "danger" if desequilibrio > 30 else "warning" if desequilibrio > 15 else "ok"
-        quadro = next((q for q in quadros if getattr(q, "id", None) == quadro_id), None)
-        nome = getattr(quadro, "rotulo", None) if quadro else "Sem quadro atribuído"
         saida.append({
             "quadro_id": quadro_id,
-            "quadro_nome": nome or "Quadro",
+            "quadro_nome": nome_do_quadro(quadro) if quadro else "Sem quadro atribuído",
+            "tipo_fase": tipo_fase,
+            "fases_quadro": fases_quadro,
             "potencias_w": {k: round(v, 2) for k, v in potencia.items()},
             "correntes_a": {k: round(v, 2) for k, v in correntes.items()},
             "corrente_media_a": round(media, 2),

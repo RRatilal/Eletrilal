@@ -426,10 +426,13 @@ def test_circuit_out_com_fase_null_na_bd_e_ordem_avisos(client):
         f"/api/projects/{proj['id']}/circuits",
         json={"nome": "C1", "quadro_id": q["id"], "fase": "monofasico", "fases": ["L1"]},
     ).json()
-    client.post(
-        f"/api/projects/{proj['id']}/components",
-        json={"tipo": "tomada_baixa", "x": 10.0, "y": 0.0, "potencia_w": 3000.0, "circuit_id": c["id"]},
-    )
+    # Duas tomadas de uso geral (3000 W no total) — uma só tomada seria um
+    # circuito dedicado (TUE), que não recebe o aviso do limite de uso geral.
+    for x in (10.0, 11.0):
+        client.post(
+            f"/api/projects/{proj['id']}/components",
+            json={"tipo": "tomada_baixa", "x": x, "y": 0.0, "potencia_w": 1500.0, "circuit_id": c["id"]},
+        )
 
     import schemas
     assert schemas.CircuitOut.model_validate({"id": 1, "project_id": 1, "nome": "X", "fase": None}).fase == "monofasico"
