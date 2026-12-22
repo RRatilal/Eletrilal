@@ -1,6 +1,9 @@
-# Plano de Implementação: Otimização de Performance da Plataforma CAD Elétrica
+# [ARQUIVADO] Plano de Implementação: Otimização de Performance da Plataforma CAD Elétrica
 
-Este plano de implementação visa aplicar diretrizes rígidas de otimização na plataforma CAD Elétrica, com foco em resolver problemas de rendering no 3D (Three.js), simplificar o estado do editor 2D (Fabric.js), acelerar o processamento geométrico no backend (Shapely e ezdxf) e otimizar a concorrência na base de dados (SQLite WAL).
+> [!NOTE]
+> **Documento arquivado.** As otimizações de Canvas 3D, Canvas 2D e backend aqui descritas já foram implementadas, e a base de dados foi migrada de SQLite WAL para MySQL (`backend/database.py`, `backend/migrate_sqlite_to_mysql.py`). Este ficheiro é mantido apenas como referência histórica.
+
+Este plano de implementação visa aplicar diretrizes rígidas de otimização na plataforma CAD Elétrica, com foco em resolver problemas de rendering no 3D (Three.js), simplificar o estado do editor 2D (Fabric.js), acelerar o processamento geométrico no backend (Shapely e ezdxf) e otimizar a concorrência na base de dados (SQLite WAL — entretanto substituído por MySQL).
 
 ---
 

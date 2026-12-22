@@ -352,7 +352,7 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [componentes, geometria, setGeometria, desfazer, refazer, toast]);
+  }, [componentes, geometria, setComponentes, setGeometria, desfazer, refazer, toast]);
 
   // ─── Render Editor ───────────────────────────────────────────────────────
   return (
@@ -410,7 +410,7 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
           onGeometriaAtualizada={setGeometria}
           floorPlanModifications={floorPlanModifications} floorPlanPosition={floorPlanPositionRef.current}
           onGravarUndo={() => gravar({ componentes, geometria })}
-          gridVisivel={gridVisivel} onToggleGrid={() => setGridVisivel((v) => !v)}
+          gridVisivel={gridVisivel}
           onCanvasRef={handleCanvasRef}
         />
       )}
@@ -421,7 +421,7 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
             aberto={painelDireitoAberto && electricalData === null && !activeTool}
             projectId={projeto.id} componentes={componentes} circuitos={circuitos}
             onCircuitoCriado={handleCircuitoCriado} onCircuitoAtualizado={handleCircuitoAtualizado}
-            onCircuitoApagado={handleCircuitoApagado} onComponenteAtualizado={handleComponenteAtualizado}
+            onCircuitoApagado={handleCircuitoApagado}
             onRefreshData={handleRefreshData}
           />
           <PropertiesPanel

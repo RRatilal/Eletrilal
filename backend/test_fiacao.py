@@ -9,7 +9,7 @@ from sqlalchemy.orm import sessionmaker
 
 import models
 from database import Base
-from routers.projects import obter_fiacao_eletrodutos
+from routers.dimensionamento import obter_fiacao_eletrodutos
 
 
 def test_fiacao():

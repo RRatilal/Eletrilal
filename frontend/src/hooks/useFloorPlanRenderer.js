@@ -15,52 +15,8 @@ const LIMITE_OBJETOS_INDIVIDUAIS = 2000;
  * Hook com as funções de renderização da planta, componentes, conexões e divisões.
  */
 export function useFloorPlanRenderer(fabricCanvasRef, geometriaRef, floorPlanGroupRef, floorPlanScaleRef, floorPlanClipRectRef, floorPlanModeRef, wallLinesSpatialGridRef) {
-  /**
-   * Desenha a geometria da planta no canvas.
-   * Modo individual (< 2000 objetos): cada linha é um fabric.Line num fabric.Group.
-   * Modo agrupado (>= 2000 objetos): render nativo 2D context + invisible rect.
-   */
-  const desenharGeometria = useCallback((geometria) => {
-    const canvas = fabricCanvasRef.current;
-    if (!canvas || !geometria) {
-      geometriaRef.current = null;
-      floorPlanGroupRef.current = null;
-      floorPlanScaleRef.current = 1;
-      floorPlanClipRectRef.current = null;
-      floorPlanModeRef.current = null;
-      return { modo: "individual", totalObjetos: 0 };
-    }
-
-    floorPlanScaleRef.current = 1;
-    floorPlanClipRectRef.current = null;
-
-    // Indexar linhas para magnetic snap
-    indexarLinhasGeometria(geometria, wallLinesSpatialGridRef);
-
-    geometriaRef.current = null;
-
-    const nLinhas = (geometria.linhas || []).length;
-    let nSegmentosPoli = 0;
-    (geometria.polilinhas || []).forEach((poli) => {
-      if (!poli.pontos || poli.pontos.length < 2) return;
-      nSegmentosPoli += poli.pontos.length - 1;
-      if (poli.fechada && poli.pontos.length > 2) nSegmentosPoli += 1;
-    });
-    const nCirculos = (geometria.circulos || []).length;
-    const totalObjetos = nLinhas + nSegmentosPoli + nCirculos;
-
-    if (totalObjetos >= LIMITE_OBJETOS_INDIVIDUAIS) {
-      floorPlanModeRef.current = "agrupado";
-      return _desenharGeometriaAgrupada(geometria, totalObjetos, canvas);
-    } else {
-      floorPlanModeRef.current = "individual";
-      geometriaRef.current = structuredClone(geometria);
-      return _desenharGeometriaIndividual(geometria, totalObjetos, canvas);
-    }
-  }, [fabricCanvasRef, geometriaRef, floorPlanGroupRef, floorPlanScaleRef, floorPlanClipRectRef, floorPlanModeRef, wallLinesSpatialGridRef]);
-
   /** Modo individual: fabric.Lines num fabric.Group */
-  function _desenharGeometriaIndividual(geometria, totalObjetos, canvas) {
+  const _desenharGeometriaIndividual = useCallback((geometria, totalObjetos, canvas) => {
     const attrs = { stroke: "#4b5563", strokeWidth: 1.5, strokeUniform: true, selectable: false, evented: false };
     const dxfObjects = [];
 
@@ -108,10 +64,10 @@ export function useFloorPlanRenderer(fabricCanvasRef, geometriaRef, floorPlanGro
     canvas.add(grupo);
     canvas.sendObjectToBack(grupo);
     return { modo: "individual", totalObjetos, group: grupo };
-  }
+  }, [floorPlanGroupRef]);
 
   /** Modo agrupado: guarda dados para render nativo 2D + invisible rect */
-  function _desenharGeometriaAgrupada(geometria, totalObjetos, canvas) {
+  const _desenharGeometriaAgrupada = useCallback((geometria, totalObjetos, canvas) => {
     const converter = (x, y) => ({ px: x * ESCALA_PX_POR_METRO, py: -y * ESCALA_PX_POR_METRO });
     const data = { linhas: [], polilinhas: [], circulos: [] };
 
@@ -172,7 +128,51 @@ export function useFloorPlanRenderer(fabricCanvasRef, geometriaRef, floorPlanGro
     canvas.add(invisRect);
     canvas.sendObjectToBack(invisRect);
     return { modo: "agrupado", totalObjetos };
-  }
+  }, [geometriaRef, floorPlanGroupRef]);
+
+  /**
+   * Desenha a geometria da planta no canvas.
+   * Modo individual (< 2000 objetos): cada linha é um fabric.Line num fabric.Group.
+   * Modo agrupado (>= 2000 objetos): render nativo 2D context + invisible rect.
+   */
+  const desenharGeometria = useCallback((geometria) => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas || !geometria) {
+      geometriaRef.current = null;
+      floorPlanGroupRef.current = null;
+      floorPlanScaleRef.current = 1;
+      floorPlanClipRectRef.current = null;
+      floorPlanModeRef.current = null;
+      return { modo: "individual", totalObjetos: 0 };
+    }
+
+    floorPlanScaleRef.current = 1;
+    floorPlanClipRectRef.current = null;
+
+    // Indexar linhas para magnetic snap
+    indexarLinhasGeometria(geometria, wallLinesSpatialGridRef);
+
+    geometriaRef.current = null;
+
+    const nLinhas = (geometria.linhas || []).length;
+    let nSegmentosPoli = 0;
+    (geometria.polilinhas || []).forEach((poli) => {
+      if (!poli.pontos || poli.pontos.length < 2) return;
+      nSegmentosPoli += poli.pontos.length - 1;
+      if (poli.fechada && poli.pontos.length > 2) nSegmentosPoli += 1;
+    });
+    const nCirculos = (geometria.circulos || []).length;
+    const totalObjetos = nLinhas + nSegmentosPoli + nCirculos;
+
+    if (totalObjetos >= LIMITE_OBJETOS_INDIVIDUAIS) {
+      floorPlanModeRef.current = "agrupado";
+      return _desenharGeometriaAgrupada(geometria, totalObjetos, canvas);
+    } else {
+      floorPlanModeRef.current = "individual";
+      geometriaRef.current = structuredClone(geometria);
+      return _desenharGeometriaIndividual(geometria, totalObjetos, canvas);
+    }
+  }, [fabricCanvasRef, geometriaRef, floorPlanGroupRef, floorPlanScaleRef, floorPlanClipRectRef, floorPlanModeRef, wallLinesSpatialGridRef, _desenharGeometriaAgrupada, _desenharGeometriaIndividual]);
 
   const componentObjectsMapRef = useRef(new Map());
   const connectionObjectsMapRef = useRef(new Map());
@@ -189,28 +189,10 @@ export function useFloorPlanRenderer(fabricCanvasRef, geometriaRef, floorPlanGro
   };
 
   /**
-   * Desenha um componente elétrico no canvas.
-   * Anexa evento 'moving' para atualizar conexões em tempo real.
-   */
-  const desenhorComponente = useCallback((componente, { onModified } = {}) => {
-    const canvas = fabricCanvasRef.current;
-    if (!canvas) return null;
-    const grupo = criarGrupoComponente(componente, onModified);
-    componentObjectsMapRef.current.set(componente.id, grupo);
-
-    // Atualizar conexões em tempo real durante o arraste
-    grupo.on("moving", () => {
-      atualizarLinhasDoComponente(componente.id, grupo.left, grupo.top);
-    });
-    canvas.add(grupo);
-    return grupo;
-  }, [fabricCanvasRef]);
-
-  /**
    * Atualiza as coordenadas dos paths ligados a um componente específico em tempo real durante o arraste.
    * Utiliza connectionObjectsMapRef para lookup O(1) e evita alocações desnecessárias.
    */
-  function atualizarLinhasDoComponente(componentId, left, top) {
+  const atualizarLinhasDoComponente = useCallback((componentId, left, top) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
 
@@ -273,7 +255,25 @@ export function useFloorPlanRenderer(fabricCanvasRef, geometriaRef, floorPlanGro
       obj.setCoords();
     });
     canvas.requestRenderAll();
-  }
+  }, [fabricCanvasRef]);
+
+  /**
+   * Desenha um componente elétrico no canvas.
+   * Anexa evento 'moving' para atualizar conexões em tempo real.
+   */
+  const desenhorComponente = useCallback((componente, { onModified } = {}) => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas) return null;
+    const grupo = criarGrupoComponente(componente, onModified);
+    componentObjectsMapRef.current.set(componente.id, grupo);
+
+    // Atualizar conexões em tempo real durante o arraste
+    grupo.on("moving", () => {
+      atualizarLinhasDoComponente(componente.id, grupo.left, grupo.top);
+    });
+    canvas.add(grupo);
+    return grupo;
+  }, [fabricCanvasRef, atualizarLinhasDoComponente]);
 
   /**
    * Desenha uma conexão (conduto) entre dois componentes como um fabric.Path (reta ou curva).

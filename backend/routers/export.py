@@ -15,7 +15,7 @@ from database import get_db
 from dxf_parser import extrair_geometria, exportar_dxf, DXFParseError
 from pdf_exporter import gerar_pdf_projeto
 from pdf_utils import nome_legivel
-from routers.projects import _compute_dimensioning_readonly
+from routers.dimensionamento import _compute_dimensioning_readonly
 
 router = APIRouter(tags=["export"])
 logger = logging.getLogger(__name__)

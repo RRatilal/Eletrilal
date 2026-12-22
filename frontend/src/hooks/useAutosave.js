@@ -24,7 +24,8 @@ export function useAutosave(projectId, dados, delayMs = 2000) {
     dadosRef.current = dados;
 
     // Remover geometria do autosave para evitar estourar o limite do localStorage
-    const { geometria, ...dadosLeves } = dados;
+    const dadosLeves = { ...dados };
+    delete dadosLeves.geometria;
     const dadosStr = JSON.stringify(dadosLeves);
 
     // Não guardar se nada mudou

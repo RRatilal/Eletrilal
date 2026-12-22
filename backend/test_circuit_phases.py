@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from routers.projects import fases_por_tipo, tipo_por_fases
+from electrical.phases import fases_por_tipo, tipo_por_fases
 
 
 def test_combination_is_normalized_to_physical_phases():

@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback } from "react";
-import * as fabric from "fabric";
 import { updateLampText, updateCaixaPassagemText } from "../components/Canvas/SymbolFactory";
 
 /**
@@ -109,7 +108,7 @@ export function criarElectricalData(tipo, dadosExtras = {}) {
  * }
  */
 export function useCanvasIntegration(canvasInstance) {
-  const [selectedObject, setSelectedObject] = useState(null);
+  const [, setSelectedObject] = useState(null);
   const [selectedObjects, setSelectedObjects] = useState([]);
   const [electricalData, setElectricalData] = useState(null);
   const [selectedComponentId, setSelectedComponentId] = useState(null);

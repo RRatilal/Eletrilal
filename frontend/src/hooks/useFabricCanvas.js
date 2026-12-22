@@ -288,7 +288,7 @@ export function useFabricCanvas(canvasElRef, containerRef) {
       fiacaoVisivelRef.current = true;
       fabricCanvasRef.current?.requestRenderAll();
       return true;
-    } catch (err) {
+    } catch {
       fiacaoRef.current = null;
       fiacaoVisivelRef.current = false;
       fabricCanvasRef.current?.requestRenderAll();

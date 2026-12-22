@@ -8,7 +8,6 @@ const LAMP_STROKE = "#FFA500";
 const PASSAGEM_STROKE = "#8b5cf6";
 const STROKE_WIDTH = 3;
 const TEXT_COLOR = "#333";
-const TEXT_FONT_SIZE = 16;
 const TEXT_FONT_FAMILY = "Arial";
 
 // ═══════════════════════════════════════════════════════════════════════════

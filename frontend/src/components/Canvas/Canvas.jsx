@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import * as fabric from "fabric";
 import { useFabricCanvas, ESCALA_PX_POR_METRO } from "../../hooks/useFabricCanvas";
 import { useCanvasCurveHandle } from "./useCanvasCurveHandle";
@@ -32,7 +32,6 @@ export default function Canvas({
   onGeometriaAtualizada,
   onGravarUndo,
   gridVisivel,
-  onToggleGrid,
   onCanvasRef,
   floorPlanModifications,
   floorPlanPosition
@@ -74,11 +73,11 @@ export default function Canvas({
         floorPlanModeRef,
       });
     }
-  }, [pronto, fabricCanvasRef, exportarPNG, carregarFiacao, ocultarFiacao, geometriaRef, floorPlanGroupRef,
+  }, [pronto, fabricCanvasRef, exportarPNG, carregarFiacao, ocultarFiacao, toggleFloorPlanLock, geometriaRef, floorPlanGroupRef,
       floorPlanScaleRef, floorPlanClipRectRef, floorPlanModeRef, onCanvasRef]);
 
   // ─── Alça Interativa de Edição de Curva (Condutos) ───
-  const { removerAlcaCurva } = useCanvasCurveHandle(fabricCanvasRef, pronto, toast);
+  useCanvasCurveHandle(fabricCanvasRef, pronto, toast);
 
   const componentesRef = useRef(componentes);
   useEffect(() => { componentesRef.current = componentes; }, [componentes]);
@@ -140,7 +139,7 @@ export default function Canvas({
   // Sincronizar visibilidade da grelha
   useEffect(() => {
     if (pronto) setGridVisible(gridVisivel);
-  }, [gridVisivel, pronto]);
+  }, [gridVisivel, pronto, setGridVisible]);
 
   // Desenha a geometria + componentes na inicialização/alterações estruturais de geometria
   useEffect(() => {
@@ -163,6 +162,9 @@ export default function Canvas({
     }
 
     // 2. Desenhar componentes elétricos
+    // Via ref: este efeito só corre quando a geometria muda, e um handleModified
+    // capturado aqui ficaria obsoleto (undo gravaria o estado da abertura).
+    const onCompModified = (grupo) => callbacksRef.current.handleModified?.(grupo);
     componentes.forEach((c) => {
       if (desenhadosRef.current.has(c.id)) return;
       desenhadosRef.current.add(c.id);
@@ -172,13 +174,13 @@ export default function Canvas({
           if (rotulo.pontos && rotulo.pontos.length >= 2) {
             desenharFitaLed(rotulo.pontos, c.id);
           } else {
-            desenharComponente(c, { onModified: handleModified });
+            desenharComponente(c, { onModified: onCompModified });
           }
         } catch {
-          desenharComponente(c, { onModified: handleModified });
+          desenharComponente(c, { onModified: onCompModified });
         }
       } else {
-        desenharComponente(c, { onModified: handleModified });
+        desenharComponente(c, { onModified: onCompModified });
       }
     });
 
@@ -220,7 +222,7 @@ export default function Canvas({
     if (alterou || existingRoomObjects.length !== currentRoomIds.size) {
       canvas.requestRenderAll();
     }
-  }, [pronto, rooms, desenharRoom]);
+  }, [pronto, rooms, desenharRoom, fabricCanvasRef]);
 
   // ─── Sincronizar travamento da planta (lock/unlock) ───
   useEffect(() => {
@@ -286,12 +288,13 @@ export default function Canvas({
 
     canvas.requestRenderAll();
     appliedFloorPlanModsRef.current = floorPlanModifications;
-  }, [pronto, geometria, floorPlanModifications, floorPlanGroupRef, floorPlanModeRef, floorPlanClipRectRef]);
+  }, [pronto, geometria, floorPlanModifications, floorPlanPosition, fabricCanvasRef, floorPlanGroupRef, floorPlanModeRef, floorPlanClipRectRef]);
 
   // Adiciona componentes criados dinamicamente
   useEffect(() => {
     if (!pronto) return;
     let adicionou = false;
+    const onCompModified = (grupo) => callbacksRef.current.handleModified?.(grupo);
     componentes.forEach((c) => {
       if (desenhadosRef.current.has(c.id)) return;
       desenhadosRef.current.add(c.id);
@@ -301,24 +304,28 @@ export default function Canvas({
           if (rotulo.pontos && rotulo.pontos.length >= 2) {
             desenharFitaLed(rotulo.pontos, c.id);
           } else {
-            desenharComponente(c, { onModified: handleModified });
+            desenharComponente(c, { onModified: onCompModified });
           }
         } catch {
-          desenharComponente(c, { onModified: handleModified });
+          desenharComponente(c, { onModified: onCompModified });
         }
       } else {
-        desenharComponente(c, { onModified: handleModified });
+        desenharComponente(c, { onModified: onCompModified });
       }
       adicionou = true;
     });
     if (adicionou) fabricCanvasRef.current?.requestRenderAll();
-  }, [componentes, pronto]);
+  }, [componentes, pronto, desenharComponente, desenharFitaLed, fabricCanvasRef]);
 
-  // Atualiza conexões — usa requestRenderAll internamente
+  // Atualiza conexões — usa requestRenderAll internamente.
+  // Só reage a mudanças de conexões: os símbolos existentes não são
+  // reposicionados quando `componentes` muda (ex.: undo sem planta, PATCH
+  // falhado), e redesenhar os cabos a partir do estado separava-os dos símbolos.
+  // componentesRef é atualizado por um efeito declarado antes deste.
   useEffect(() => {
     if (!pronto) return;
-    atualizarConexoes(conexoes, componentes);
-  }, [conexoes, pronto]);
+    atualizarConexoes(conexoes, componentesRef.current);
+  }, [conexoes, pronto, atualizarConexoes]);
 
   // ─── Modo de desenho de cabos ───────────────────────────────────────────
   useEffect(() => {
@@ -351,7 +358,7 @@ export default function Canvas({
 
       if (!caboOrigem) {
         setCaboOrigem(compId);
-        onCaboOrigemSelecionada?.(compId);
+        callbacksRef.current.onCaboOrigemSelecionada?.(compId);
 
         const targetObj = canvas.getObjects().find((o) => o.data?.componentId === compId);
         if (targetObj) {
@@ -370,9 +377,9 @@ export default function Canvas({
           origObj.set({ stroke: origObj._origStroke || null, strokeWidth: 1 });
           delete origObj._origStroke;
         }
-        criarConexao(caboOrigem, compId);
+        callbacksRef.current.criarConexao?.(caboOrigem, compId);
         setCaboOrigem(null);
-        onCaboOrigemSelecionada?.(null);
+        callbacksRef.current.onCaboOrigemSelecionada?.(null);
       }
     }
 
@@ -393,7 +400,7 @@ export default function Canvas({
         }
       }
     };
-  }, [pronto, modoCabo, caboOrigem]);
+  }, [pronto, modoCabo, caboOrigem, encontrarComponenteEm, fabricCanvasRef, toast]);
 
   useEffect(() => {
     if (!modoCabo) {
@@ -457,7 +464,7 @@ export default function Canvas({
     }
 
     function handleDblClick() {
-      finalizarFitaLed();
+      callbacksRef.current.finalizarFitaLed?.();
     }
 
     canvas.on("mouse:down", handleClick);
@@ -471,7 +478,7 @@ export default function Canvas({
         canvas.selection = true;
       }
     };
-  }, [pronto, modoFitaLed]);
+  }, [pronto, modoFitaLed, fabricCanvasRef]);
 
   async function finalizarFitaLed() {
     const canvas = fabricCanvasRef.current;
@@ -523,12 +530,13 @@ export default function Canvas({
     onCaboOrigemSelecionada,
     executarRemocoes,
     desfazerUltimoCabo,
+    handleModified,
+    criarConexao,
+    finalizarFitaLed,
     ultimosCabosIds: ultimosCabosRef.current,
   };
 
   useEffect(() => {
-    const canvas = fabricCanvasRef.current;
-
     function handleKeyDown(e) {
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
 
@@ -610,7 +618,7 @@ export default function Canvas({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [fabricCanvasRef, toast]);
 
   async function executarRemocoes(componentesParaApagar, conexoesParaApagar, roomsParaApagar, dxfParaApagar) {
     const canvas = fabricCanvasRef.current;

@@ -72,7 +72,7 @@ describe("useProjectManager", () => {
       const projetosMock = [criarProjetoMock(1), criarProjetoMock(2)];
       mockApi.listarProjetos.mockResolvedValue(projetosMock);
 
-      const { result } = renderHook(() => useProjectManager());
+      renderHook(() => useProjectManager());
 
       // O useEffect é assíncrono, esperar atualização
       // Nota: em testes reais, usar waitFor ou waitForNextUpdate

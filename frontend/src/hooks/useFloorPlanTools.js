@@ -68,14 +68,6 @@ export function useFloorPlanTools({
   }, [fabricCanvasRef, floorPlanGroupRef]);
 
   // ─── Iniciar ferramentas ──────────────────────────────────────────────
-  // Helper: forçar cursor crosshair no floor plan group
-  const setFloorPlanCursorCrosshair = useCallback(() => {
-    const grupo = floorPlanGroupRef?.current;
-    if (grupo) {
-      grupo.set('hoverCursor', 'crosshair');
-    }
-  }, [floorPlanGroupRef]);
-
   // Helper: desativar selectable/evented do floor plan durante ferramenta
   const disableFloorPlanInteraction = useCallback(() => {
     const grupo = floorPlanGroupRef?.current;

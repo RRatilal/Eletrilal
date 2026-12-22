@@ -76,21 +76,32 @@ MySQL via SQLAlchemy + PyMySQL (configurable via `backend/.env`; supports `DATAB
 
 ```
 backend/
-  main.py                 # FastAPI app, CORS, router mounts
+  main.py                 # FastAPI app, CORS, router mounts (every router under /api)
   database.py             # engine, session, WAL, column migrations
   models.py               # SQLAlchemy ORM
   schemas.py              # Pydantic request/response models
   dxf_parser.py           # DXF geometry extraction (ezdxf + shapely)
   pdf_plant_builder.py    # PDF floor-plan parser (pdfplumber, auto-scale)
   pdf_to_dxf.py           # PDF → DXF conversion
+  pdf_exporter.py         # PDF export entry point: plan sheet + layout (gerar_pdf_projeto)
+  pdf_symbols.py          # vector symbols, legend, label placement, number formatting
+  pdf_tables.py           # circuit table + title block (carimbo)
+  pdf_unifilar.py         # single-line diagram sheet(s)
+  pdf_utils.py            # shared PDF helpers: colours, valor, cortar_texto, fases
   electrical/
     calculator.py         # sizing: current, breaker, cable, voltage drop
     validator.py          # power-limit / proximity checks
+    phases.py             # phase allocation / balancing helpers
+    routing.py            # connection-graph routing (Dijkstra, cable lengths)
   routers/
-    projects.py           # CRUD + dimensionamento + batch deletes + geometry
+    projects.py           # projects, rooms (incl. batch delete), circuits CRUD + geometry
+    components.py         # components + connections CRUD and batch ops
+    dimensionamento.py    # sizing (single/global), auto circuit split, conduit wiring
     upload.py             # DXF upload, PDF plant import, PDF→DXF
-    export.py             # DXF export
+    export.py             # DXF + PDF export
 ```
+
+Import helpers from the module that owns them (e.g. `routers.dimensionamento`, `electrical.phases`); `routers/projects.py` does not re-export them.
 
 ### Important API surfaces
 
@@ -168,6 +179,7 @@ frontend/src/
 | Sizing math | `backend/electrical/calculator.py` |
 | DXF I/O | `backend/dxf_parser.py`, `backend/routers/export.py` |
 | PDF plants | `backend/pdf_plant_builder.py`, `backend/pdf_to_dxf.py` |
+| PDF export | `backend/pdf_exporter.py`, `backend/pdf_unifilar.py`, `backend/routers/export.py` |
 | Recent feature history | `CHANGELOG.md` |
 
 ## Performance & Otimização 3D (Three.js)

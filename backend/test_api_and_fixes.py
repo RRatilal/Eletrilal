@@ -13,7 +13,7 @@ from database import Base, engine, init_db
 from electrical import calculator
 from main import app
 from migrate_sqlite_to_mysql import migrar_sqlite_para_destino
-from routers.projects import _detect_circuit_type
+from routers.dimensionamento import _detect_circuit_type
 from routers.upload import _validar_extensao
 
 

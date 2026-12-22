@@ -129,6 +129,8 @@ export default function PropertiesPanel({
   const handleCircuito = withLoading("circuito", atribuirCircuito);
 
   // ─── Sincronizar canvas quando electricalData muda ─────────────────────
+  const atualizarNoCanvasRef = useRef(atualizarNoCanvas);
+  atualizarNoCanvasRef.current = atualizarNoCanvas;
   const isFirstRender = useRef(true);
   useEffect(() => {
     // Skip on initial mount (electricalData being set when component selected)
@@ -136,8 +138,8 @@ export default function PropertiesPanel({
       isFirstRender.current = false;
       return;
     }
-    if (atualizarNoCanvas && electricalData) {
-      atualizarNoCanvas();
+    if (atualizarNoCanvasRef.current && electricalData) {
+      atualizarNoCanvasRef.current();
     }
   }, [electricalData]);
 

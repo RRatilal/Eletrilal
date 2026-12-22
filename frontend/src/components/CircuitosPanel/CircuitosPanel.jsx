@@ -4,42 +4,6 @@ import { useToast } from "../Toast/Toast";
 import NixieDisplay from "../NixieDisplay/NixieDisplay";
 import "./CircuitosPanel.css";
 
-const LABELS_TIPO = {
-  lampada: "Lâmpada",
-  lampada_simples: "Ponto de Luz (Teto)",
-  lampada_arandela: "Arandela (Parede)",
-  lampada_spot: "Spot / Olho de Boi",
-  lampada_tubular: "Lâmpada Tubular",
-  lampada_led: "Fita de LED",
-  lampada_pendente: "Lustre / Pendente",
-  lampada_jardim: "LED Jardim / Espeto",
-  tomada: "Tomada",
-  tomada_baixa: "Tomada Baixa",
-  tomada_media: "Tomada Média",
-  tomada_alta: "Tomada Alta",
-  tomada_trifasica: "Tomada Trifásica",
-  tomada_sensor: "Tomada com Sensor",
-  tomada_dupla: "Tomada Dupla",
-  tomada_tripla: "Tomada Tripla",
-  telefonia: "Telefone (RJ11)",
-  dados: "Rede de Dados (RJ45)",
-  tv: "Tomada TV Coaxial",
-  campainha: "Campainha / Interfone",
-  camera: "Câmara CCTV",
-  caixa_passagem: "Caixa de Passagem",
-  passagem_sobe: "Caixa de Passagem (Sobe)",
-  passagem_desce: "Caixa de Passagem (Desce)",
-  interruptor: "Interruptor",
-  interruptor_simples: "Interruptor Simples",
-  interruptor_duplo: "Interruptor Duplo",
-  interruptor_triplo: "Interruptor Triplo",
-  interruptor_intermediario: "Interruptor Intermediário",
-  interruptor_paralelo: "Interruptor Paralelo",
-  interruptor_dimmer: "Interruptor Dimmer",
-  interruptor_pulsador: "Pulsador de Campainha",
-  quadro: "Quadro Geral",
-};
-
 function tensaoDe(circuito) {
   const quantidade = fasesDoCircuito(circuito).length;
   return quantidade > 1 ? "380V" : "220V";
@@ -84,7 +48,6 @@ export default function CircuitosPanel({
   onCircuitoCriado,
   onCircuitoAtualizado,
   onCircuitoApagado,
-  onComponenteAtualizado,
   onRefreshData,
 }) {
   const [novoCircuitoNome, setNovoCircuitoNome] = useState("");

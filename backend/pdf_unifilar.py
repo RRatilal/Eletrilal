@@ -2,34 +2,20 @@
 import json
 import math
 
-from reportlab.lib import colors
 from reportlab.pdfbase.pdfmetrics import stringWidth
 
 from electrical.calculator import TABLE_IZ_B1_2COND, TABLE_IZ_B1_3COND
-from pdf_utils import valor as _valor, cortar_texto as _cortar
+from pdf_utils import (
+    CINZA,
+    PRETO,
+    cortar_texto as _cortar,
+    fases_validas as _fases_validas,
+    texto_fase as _texto_fase,
+    valor as _valor,
+)
 
-PRETO = colors.black
-CINZA = colors.HexColor("#444444")
 DISJUNTORES_GERAIS_PADRAO = (16, 20, 25, 32, 40, 50, 63, 80, 100, 125)
 DIFERENCIAIS_PADRAO = (25, 40, 63, 80, 100, 125)
-
-
-def _fases_validas(fase, fases=None):
-    if isinstance(fases, str):
-        try:
-            fases = json.loads(fases)
-        except (TypeError, ValueError):
-            fases = None
-    validas = [f for f in (fases or []) if f in ("L1", "L2", "L3")]
-    if validas:
-        return list(dict.fromkeys(validas))
-    mapa = {"monofasico": ["L1"], "bifasico": ["L1", "L2"], "trifasico": ["L1", "L2", "L3"]}
-    return mapa.get((fase or "monofasico").lower(), ["L1"])
-
-
-def _texto_fase(fase, fases=None):
-    validas = _fases_validas(fase, fases)
-    return "-".join(validas) if validas else "—"
 
 
 def _numero_fases(fase, fases=None):

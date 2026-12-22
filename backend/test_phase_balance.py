@@ -2,7 +2,7 @@ import math
 from types import SimpleNamespace
 
 from electrical.calculator import calculateCircuit
-from routers.projects import balancear_por_fase, distribuir_potencia_por_fase
+from electrical.phases import balancear_por_fase, distribuir_potencia_por_fase
 
 
 def test_current_formula_by_system_type():

@@ -1,6 +1,7 @@
 import pytest
 
-from pdf_exporter import _parse_scale, _resultado_para_circuito, _quadro_nome_tabela, _descricao_tabela
+from pdf_exporter import _parse_scale
+from pdf_tables import _resultado_para_circuito, _quadro_nome_tabela, _descricao_tabela
 from pdf_unifilar import _altura_quadro, _escolher_espacamento, _desenhar_disjuntor_vertical
 from pdf_utils import nome_legivel
 

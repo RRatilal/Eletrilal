@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from "react";
+import React, { createContext, useContext, useState, useCallback, useRef, useEffect, useMemo } from "react";
 import "./Toast.css";
 
 const ToastContext = createContext(null);
@@ -31,12 +31,14 @@ export function ToastProvider({ children }) {
     return id;
   }, [dismiss]);
 
-  const api = {
+  // Referência estável: consumidores usam `toast` em deps de efeitos, e um
+  // objeto novo a cada toast mostrado/dispensado re-executaria esses efeitos.
+  const api = useMemo(() => ({
     success: (msg) => addToast(msg, "success"),
     error: (msg) => addToast(msg, "error", 5000),
     warning: (msg) => addToast(msg, "warning", 4000),
     info: (msg) => addToast(msg, "info"),
-  };
+  }), [addToast]);
 
   return (
     <ToastContext.Provider value={api}>

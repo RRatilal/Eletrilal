@@ -5,7 +5,7 @@
  * Desenha diretamente no Canvas 2D context (lower-canvas) como vectores nativos
  * que NUNCA ficam desfocados ao zoom, ao contrário de fabric.Path/Group.
  */
-import { ESCALA_PX_POR_METRO, GRID_MINOR, GRID_MAJOR } from "./useMagneticSnap";
+import { GRID_MINOR, GRID_MAJOR } from "./useMagneticSnap";
 
 /**
  * Desenha a grelha adaptativa no contexto 2D do canvas.

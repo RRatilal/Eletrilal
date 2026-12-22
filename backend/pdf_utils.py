@@ -1,7 +1,12 @@
 """Utilitários comuns dos geradores PDF."""
 import json
 
+from reportlab.lib import colors
 from reportlab.pdfbase.pdfmetrics import stringWidth
+
+PRETO = colors.black
+CINZA = colors.HexColor("#444444")
+CINZA_CLARO = colors.HexColor("#dddddd")
 
 
 def valor(obj, chave, padrao=None):
@@ -43,3 +48,27 @@ def cortar_texto(texto, largura, fonte="Helvetica", tamanho=6, sufixo="…"):
     while len(texto) > 3 and stringWidth(texto + sufixo, fonte, tamanho) > largura:
         texto = texto[:-1]
     return texto + sufixo
+
+
+def fases_validas(fase, fases=None):
+    """Lista de condutores de fase (L1/L2/L3) de um circuito, sem repetições.
+
+    ``fases`` (lista ou JSON) tem prioridade; sem fases explícitas usa-se o
+    tipo do circuito (monofásico → L1, bifásico → L1-L2, trifásico → L1-L2-L3).
+    """
+    if isinstance(fases, str):
+        try:
+            fases = json.loads(fases)
+        except (TypeError, ValueError):
+            fases = None
+    validas = [f for f in (fases or []) if f in ("L1", "L2", "L3")]
+    if validas:
+        return list(dict.fromkeys(validas))
+    mapa = {"monofasico": ["L1"], "bifasico": ["L1", "L2"], "trifasico": ["L1", "L2", "L3"]}
+    return mapa.get(str(fase or "monofasico").lower(), ["L1"])
+
+
+def texto_fase(fase, fases=None):
+    """Texto das fases para tabelas e diagramas, ex.: ``"L1-L2"``."""
+    validas = fases_validas(fase, fases)
+    return "-".join(validas) if validas else "—"
