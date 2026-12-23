@@ -21,9 +21,11 @@ export default function PainelPlanta({
   confirmarCalibracao,
   desativarFerramenta,
   escalaAtual,
+  onImportarDivisoesDxf,
 }) {
   // Controles de expansão (acordeão)
   const [expandido, setExpandido] = useState(null);
+  const [importando, setImportando] = useState(false);
 
   function toggleExpand(tool) {
     setExpandido((prev) => (prev === tool ? null : tool));
@@ -215,6 +217,29 @@ export default function PainelPlanta({
           )}
         </div>
       </div>
+
+      {/* Divisões já desenhadas no DXF (zonas/compartimentos com nome) */}
+      {onImportarDivisoesDxf && !activeTool && (
+        <div className="planta-importar-divisoes">
+          <p className="painel-planta-desc">
+            Cria as divisões a partir dos contornos com nome que o DXF já traz.
+          </p>
+          <button
+            className="btn-confirm-tool btn-crop"
+            disabled={importando}
+            onClick={async () => {
+              setImportando(true);
+              try {
+                await onImportarDivisoesDxf();
+              } finally {
+                setImportando(false);
+              }
+            }}
+          >
+            {importando ? "A importar…" : "Importar divisões do DXF"}
+          </button>
+        </div>
+      )}
 
       {/* Opção "Fechar" quando nada está ativo */}
       {!activeTool && (

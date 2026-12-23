@@ -1,18 +1,20 @@
 """
 Endpoints de CRUD: projetos, divisões (rooms) e circuitos.
 """
+import json
 import os
 from types import SimpleNamespace
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func
+from shapely.geometry import Polygon, shape
 from sqlalchemy.orm import Session
 
 import models
 import schemas
 from database import get_db
-from dxf_parser import DXFParseError, extrair_geometria
+from dxf_parser import DXFParseError, extrair_divisoes, extrair_geometria
 from electrical.phases import validar_fase_do_circuito
 
 router = APIRouter(tags=["projects"])
@@ -110,6 +112,57 @@ def criar_room(project_id: int, payload: schemas.RoomCreate, db: Session = Depen
     db.commit()
     db.refresh(room)
     return room
+
+
+@router.post("/projects/{project_id}/rooms/importar-dxf")
+def importar_divisoes_dxf(project_id: int, db: Session = Depends(get_db)):
+    """Cria divisões a partir dos contornos e rótulos que o DXF original já traz.
+
+    Não duplica: uma divisão cujo interior já está coberto por uma divisão do
+    projeto é ignorada. Nomes repetidos recebem um número ("W.c 2").
+    """
+    projeto = db.query(models.Project).filter(models.Project.id == project_id).first()
+    if not projeto:
+        raise HTTPException(status_code=404, detail="Projeto não encontrado.")
+    if not projeto.dxf_original_path or not os.path.exists(projeto.dxf_original_path):
+        raise HTTPException(status_code=404, detail="Este projeto não tem ficheiro DXF associado.")
+    try:
+        divisoes = extrair_divisoes(projeto.dxf_original_path)
+    except DXFParseError as e:
+        raise HTTPException(status_code=422, detail=f"Erro ao ler as divisões do DXF: {str(e)}")
+
+    existentes = db.query(models.Room).filter(models.Room.project_id == project_id).all()
+    poligonos = []
+    for room in existentes:
+        try:
+            poligonos.append(shape(json.loads(room.poligono_geojson)))
+        except Exception:
+            continue
+    nomes = {room.nome for room in existentes}
+
+    criadas, ignoradas = [], 0
+    for divisao in divisoes:
+        poligono = Polygon(divisao["coordenadas"])
+        if any(p.contains(poligono.representative_point()) for p in poligonos):
+            ignoradas += 1
+            continue
+        nome, n = divisao["nome"], 2
+        while nome in nomes:
+            nome, n = f"{divisao['nome']} {n}", n + 1
+        nomes.add(nome)
+        geojson = {"type": "Polygon", "coordinates": [divisao["coordenadas"]]}
+        room = models.Room(project_id=project_id, nome=nome, poligono_geojson=json.dumps(geojson))
+        db.add(room)
+        criadas.append(room)
+        poligonos.append(poligono)
+    db.commit()
+    for room in criadas:
+        db.refresh(room)
+    return {
+        "detetadas": len(divisoes),
+        "ignoradas": ignoradas,
+        "criadas": [schemas.RoomOut.model_validate(room) for room in criadas],
+    }
 
 
 @router.patch("/rooms/{room_id}", response_model=schemas.RoomOut)

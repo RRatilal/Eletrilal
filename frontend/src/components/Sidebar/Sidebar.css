@@ -656,6 +656,12 @@
   gap: var(--space-md);
 }
 
+.planta-importar-divisoes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
 .painel-planta-desc {
   font-size: var(--font-size-xs);
   color: var(--text-tertiary);

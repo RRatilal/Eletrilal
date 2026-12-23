@@ -140,6 +140,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(room),
     }),
+  importarDivisoesDxf: (projectId) =>
+    request(`/projects/${projectId}/rooms/importar-dxf`, { method: "POST" }),
   atualizarRoom: (roomId, dados) =>
     request(`/rooms/${roomId}`, {
       method: "PATCH",

@@ -241,3 +241,118 @@ def test_planta_enquadra_zona_do_projeto():
     assert _bounds(geometria, componentes, [], enquadrar=True) == (-m, -m, 10 + m, 5 + m)
     # Sem componentes nem divisões, mantém a planta inteira.
     assert _bounds(geometria, [], [], enquadrar=True) == (-100, -100, 100, 100)
+
+
+# ─── Divisão por zonas: teto de pontos, zonas e sem circuitos residuais ─────
+
+def test_iluminacao_respeita_8_pontos_e_separa_as_alas(client):
+    pid = client.post("/api/projects", json={"nome": "Alas"}).json()["id"]
+    _quadro(client, pid, "monofasico")
+    alas = {"Este": [(10, 0), (10, 5)], "Oeste": [(-14, 0), (-14, 5)]}
+    por_ala = {}
+    for ala, cantos in alas.items():
+        for i, (x0, y0) in enumerate(cantos):
+            _divisao(client, pid, f"{ala} {i}", x0, y0, x0 + 4, y0 + 4)
+            for k in range(4):
+                lamp = _componente(client, pid, "lampada_simples", x0 + 0.5 + k, y0 + 2, 60)
+                por_ala.setdefault(ala, set()).add(lamp["id"])
+    client.post(f"/api/projects/{pid}/dividir-circuitos-automatico")
+    grupos = [set(ids) for ids in _membros(client, pid).values()]
+    assert all(len(g) <= 8 for g in grupos), "no máximo 8 pontos por circuito"
+    assert sorted(map(sorted, grupos)) == sorted(map(sorted, por_ala.values())), "cada ala num circuito"
+
+
+def test_divisao_nao_deixa_circuito_residual(client):
+    pid = client.post("/api/projects", json={"nome": "Residual"}).json()["id"]
+    _quadro(client, pid, "monofasico")
+    _divisao(client, pid, "Cozinha", 2, 0, 6, 4)
+    for k, p in enumerate((600, 600, 600, 300, 250)):
+        _componente(client, pid, "tomada_media", 2.5 + k * 0.6, 0.2, p)
+    for i, x0 in enumerate((7, 9, 11)):
+        _divisao(client, pid, f"W.c {i}", x0, 0, x0 + 1.8, 2)
+        _componente(client, pid, "tomada_media", x0 + 0.5, 0.2, 600)
+    for i, x0 in enumerate((2, 8)):
+        _divisao(client, pid, f"Varanda {i}", x0, -3, x0 + 3, -1)
+        _componente(client, pid, "tomada_baixa", x0 + 1, -2, 150)
+    client.post(f"/api/projects/{pid}/dividir-circuitos-automatico")
+    comps = client.get(f"/api/projects/{pid}/components").json()
+    potencias = {}
+    for c in comps:
+        if c["circuit_id"]:
+            potencias[c["circuit_id"]] = potencias.get(c["circuit_id"], 0) + c["potencia_w"]
+    assert len(potencias) == 3, potencias  # 4450 W → mínimo de 3 circuitos de 2200 W
+    assert max(potencias.values()) <= 2200
+    assert min(potencias.values()) >= 400, f"circuito residual: {sorted(potencias.values())}"
+
+
+def test_um_componente_acima_do_teto_fica_sozinho():
+    from routers.dimensionamento import _particao_por_zonas
+    blocos = [[SimpleNamespace(x=0, y=0, potencia_w=3000)], [SimpleNamespace(x=1, y=0, potencia_w=100)]]
+    grupos = _particao_por_zonas(blocos, 2200, 8)
+    assert sorted(len(g) for g in grupos) == [1, 1]
+
+
+# ─── Importação de divisões do DXF ───────────────────────────────────────────
+
+def _dxf_com_divisoes(caminho):
+    """DXF em mm com duas divisões (zonas com rótulo), um texto de área e uma linha solta."""
+    import ezdxf
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4  # mm
+    msp = doc.modelspace()
+    msp.add_line((0, 0), (9000, 0))
+    msp.add_lwpolyline([(0, 0), (4000, 0), (4000, 3000), (0, 3000)], close=True, dxfattribs={"layer": "Zona"})
+    msp.add_lwpolyline([(5000, 0), (9000, 0), (9000, 2000), (7000, 2000), (7000, 4000), (5000, 4000)], close=True, dxfattribs={"layer": "Zona"})
+    msp.add_mtext("Quarto 1", dxfattribs={"layer": "Zona", "insert": (2000, 1500)})
+    msp.add_mtext("Sala", dxfattribs={"layer": "Zona", "insert": (6000, 1000)})
+    msp.add_mtext("A: 12 m2", dxfattribs={"layer": "Zona", "insert": (2000, 1200)})
+    msp.add_mtext("Nota solta", dxfattribs={"layer": "Texto", "insert": (20000, 20000)})
+    doc.saveas(caminho)
+
+
+def test_extrair_divisoes_do_dxf(tmp_path):
+    from dxf_parser import extrair_divisoes, extrair_geometria
+    caminho = str(tmp_path / "divisoes.dxf")
+    _dxf_com_divisoes(caminho)
+    divisoes = {d["nome"]: d["coordenadas"] for d in extrair_divisoes(caminho)}
+    assert set(divisoes) == {"Quarto 1", "Sala"}, "ignora o texto da área e os textos fora de zonas"
+    assert len(divisoes["Sala"]) == 7, "polígono em L completo (6 vértices + fecho)"
+    off = extrair_geometria(caminho)["offset"]
+    xs = [p[0] for p in divisoes["Quarto 1"]]
+    assert min(xs) == round(0 - off["x"], 4) and max(xs) == round(4 - off["x"], 4), "mm → m e mesmo offset da planta"
+
+
+def test_importar_divisoes_dxf_nao_duplica(client, tmp_path):
+    caminho = str(tmp_path / "planta.dxf")
+    _dxf_com_divisoes(caminho)
+    import os
+    pid = client.post("/api/projects", json={"nome": "Importar"}).json()["id"]
+    with open(caminho, "rb") as f:
+        resposta = client.post(f"/api/projects/{pid}/upload-dxf", files={"file": ("planta.dxf", f.read(), "application/dxf")})
+    assert resposta.status_code == 200
+    enviado = client.get(f"/api/projects/{pid}").json()["dxf_original_path"]
+    try:
+        r1 = client.post(f"/api/projects/{pid}/rooms/importar-dxf").json()
+        assert (r1["detetadas"], len(r1["criadas"]), r1["ignoradas"]) == (2, 2, 0)
+        r2 = client.post(f"/api/projects/{pid}/rooms/importar-dxf").json()
+        assert (len(r2["criadas"]), r2["ignoradas"]) == (0, 2)
+        assert len(client.get(f"/api/projects/{pid}/rooms").json()) == 2
+    finally:
+        if enviado and os.path.exists(enviado):
+            os.remove(enviado)  # o upload grava em backend/data/uploads
+
+
+def test_zonas_com_quadro_encostado_a_uma_ponta(client):
+    """Quadro numa ponta: as divisões perto ficam juntas e as longe também,
+    mesmo estando todas praticamente na mesma direção a partir do quadro."""
+    pid = client.post("/api/projects", json={"nome": "Quadro na ponta"}).json()["id"]
+    _quadro(client, pid, "monofasico")  # em (0, 0)
+    divisoes = {"Perto A": (3, -1), "Perto B": (3, 4), "Longe A": (13, -1), "Longe B": (13, 4)}
+    ids = {}
+    for nome, (x0, y0) in divisoes.items():
+        _divisao(client, pid, nome, x0, y0, x0 + 4, y0 + 2)
+        ids[nome] = {_componente(client, pid, "tomada_baixa", x0 + 0.5 + k, y0 + 0.2, 150)["id"] for k in range(4)}
+    client.post(f"/api/projects/{pid}/dividir-circuitos-automatico")
+    grupos = sorted(map(sorted, (set(v) for v in _membros(client, pid).values())))
+    esperado = sorted(map(sorted, (ids["Perto A"] | ids["Perto B"], ids["Longe A"] | ids["Longe B"])))
+    assert grupos == esperado

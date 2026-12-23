@@ -2,14 +2,15 @@
 Leitura e escrita de ficheiros DXF usando ezdxf.
 
 Fase 1: extração simples de entidades geométricas (linhas, polilinhas,
-círculos) para desenhar a planta no frontend. A identificação "inteligente"
-de divisões/compartimentos (usando Shapely para fechar polígonos a partir
-de linhas soltas) fica marcada como melhoria futura (Fase 2+).
+círculos) para desenhar a planta no frontend, e importação das divisões
+que o próprio DXF já traz (contornos fechados + rótulos de texto). Fechar
+divisões a partir de linhas soltas continua fora de âmbito.
 """
 import json
 import math
+import re
 import ezdxf
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point, Polygon
 
 
 class DXFParseError(Exception):
@@ -173,7 +174,18 @@ def _transladar(linhas: list, polilinhas: list, circulos: list, offset: dict):
         c["cy"] -= oy
 
 
-def extrair_geometria(caminho_arquivo: str, tolerancia_simplificacao: float = TOLERANCIA_SIMPLIFICACAO_M) -> dict:
+def _ler_documento(caminho_arquivo: str):
+    try:
+        return ezdxf.readfile(caminho_arquivo)
+    except IOError:
+        raise DXFParseError("Não foi possível abrir o ficheiro DXF (verifique o caminho).")
+    except ezdxf.DXFStructureError:
+        raise DXFParseError(
+            "O ficheiro DXF está corrompido ou não é uma estrutura DXF válida."
+        )
+
+
+def extrair_geometria(caminho_arquivo: str, tolerancia_simplificacao: float = TOLERANCIA_SIMPLIFICACAO_M, doc=None) -> dict:
     """
     Lê um ficheiro DXF e extrai entidades básicas como uma lista de formas.
     Retorna um dicionário serializável em JSON com linhas, polilinhas e círculos.
@@ -184,15 +196,11 @@ def extrair_geometria(caminho_arquivo: str, tolerancia_simplificacao: float = TO
     determinístico (mesmo ficheiro -> mesmo offset), por isso o export pode
     voltar a chamar esta função e reaplicar o offset na direção inversa para
     reconstruir as coordenadas absolutas originais.
+
+    ``doc`` permite reutilizar um documento já lido (evita ler o ficheiro duas vezes).
     """
-    try:
-        doc = ezdxf.readfile(caminho_arquivo)
-    except IOError:
-        raise DXFParseError("Não foi possível abrir o ficheiro DXF (verifique o caminho).")
-    except ezdxf.DXFStructureError:
-        raise DXFParseError(
-            "O ficheiro DXF está corrompido ou não é uma estrutura DXF válida."
-        )
+    if doc is None:
+        doc = _ler_documento(caminho_arquivo)
 
     # Obter fator de conversão das unidades do DXF para metros
     fator_conversao, insunits_original = _obter_fator_conversao(doc)
@@ -274,6 +282,84 @@ def extrair_geometria(caminho_arquivo: str, tolerancia_simplificacao: float = TO
             "total_vertices_poli_simplificados": total_vertices_simplificados,
         },
     }
+
+
+# ─── Importação de divisões ─────────────────────────────────────────────────
+# Camadas onde os programas de arquitetura costumam pôr as zonas/compartimentos.
+PADRAO_CAMADA_DIVISAO = re.compile(r"zone|zona|divis|room|compart|espa[cç]o", re.IGNORECASE)
+# Textos que não são nomes de divisões: áreas ("A: 19 m2"), cotas e numeração de degraus.
+PADRAO_TEXTO_IGNORADO = re.compile(r"^\s*(a|área|area)\s*[:=]|m\s*[2²]\b|^[\d\s.,xX×+\-/RG]+$", re.IGNORECASE)
+PALAVRAS_IGNORADAS = {"up", "down", "sobe", "desce"}
+AREA_MIN_DIVISAO_M2 = 1.0
+AREA_MAX_DIVISAO_M2 = 300.0
+
+
+def _limpar_texto(entidade) -> str:
+    texto = entidade.plain_text() if entidade.dxftype() == "MTEXT" else entidade.dxf.text
+    return " ".join(str(texto or "").replace("^", " ").split()).strip()
+
+
+def extrair_divisoes(caminho_arquivo: str) -> list:
+    """Divisões que o DXF já traz: contornos fechados com um rótulo de texto dentro.
+
+    Cada rótulo (ex.: "Quarto 1") fica com o menor polígono fechado que o
+    contém. Se houver rótulos em camadas de zonas/compartimentos, só esses são
+    usados; textos de áreas, cotas e degraus são ignorados. As coordenadas vêm no
+    mesmo referencial que ``extrair_geometria`` (metros, já com o offset aplicado).
+
+    Devolve ``[{"nome": str, "coordenadas": [[x, y], ...]}]`` (anel fechado).
+    """
+    doc = _ler_documento(caminho_arquivo)
+    fator, _ = _obter_fator_conversao(doc)
+    offset = extrair_geometria(caminho_arquivo, doc=doc)["offset"]
+    msp = doc.modelspace()
+
+    rotulos = []
+    for entidade in msp.query("TEXT MTEXT"):
+        try:
+            texto = _limpar_texto(entidade)
+            ponto = entidade.dxf.insert
+        except Exception:
+            continue
+        if len(texto) < 3 or texto.lower() in PALAVRAS_IGNORADAS or PADRAO_TEXTO_IGNORADO.search(texto):
+            continue
+        rotulos.append((texto, ponto.x, ponto.y, entidade.dxf.layer))
+    if any(PADRAO_CAMADA_DIVISAO.search(camada) for *_, camada in rotulos):
+        rotulos = [r for r in rotulos if PADRAO_CAMADA_DIVISAO.search(r[3])]
+
+    poligonos = []
+    for entidade in msp.query("LWPOLYLINE POLYLINE"):
+        try:
+            if entidade.dxftype() == "LWPOLYLINE":
+                pontos = [(p[0], p[1]) for p in entidade.get_points("xy")]
+            else:
+                pontos = [(v.dxf.location.x, v.dxf.location.y) for v in entidade.vertices]
+            fechada = entidade.is_closed or (len(pontos) > 2 and pontos[0] == pontos[-1])
+            if len(pontos) < 3 or not fechada:
+                continue
+            poligono = Polygon(pontos)
+        except Exception:
+            continue
+        area_m2 = poligono.area * fator * fator
+        if poligono.is_valid and AREA_MIN_DIVISAO_M2 <= area_m2 <= AREA_MAX_DIVISAO_M2:
+            poligonos.append(poligono)
+
+    divisoes, usados = [], set()
+    for texto, x, y, _ in rotulos:
+        ponto = Point(x, y)
+        candidatos = [(p.area, i) for i, p in enumerate(poligonos) if p.contains(ponto)]
+        if not candidatos:
+            continue
+        _, indice = min(candidatos)
+        if indice in usados:
+            continue
+        usados.add(indice)
+        coordenadas = [
+            [round(px * fator - offset["x"], 4), round(py * fator - offset["y"], 4)]
+            for px, py in poligonos[indice].exterior.coords
+        ]
+        divisoes.append({"nome": texto, "coordenadas": coordenadas})
+    return divisoes
 
 
 def exportar_dxf(caminho_saida: str, componentes: list, geometria_base: dict = None, offset: dict = None, unidades_originais: int = 6):

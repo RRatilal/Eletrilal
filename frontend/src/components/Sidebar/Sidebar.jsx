@@ -290,6 +290,7 @@ export default function Sidebar({
   confirmarCalibracao,
   desativarFerramenta,
   escalaAtual,
+  onImportarDivisoesDxf,
 }) {
   function renderConteudo() {
     // Se uma ferramenta da planta está ativa, mostrar PainelPlanta sempre
@@ -307,6 +308,7 @@ export default function Sidebar({
           confirmarCalibracao={confirmarCalibracao}
           desativarFerramenta={desativarFerramenta}
           escalaAtual={escalaAtual}
+          onImportarDivisoesDxf={onImportarDivisoesDxf}
         />
       );
     }
@@ -328,6 +330,7 @@ export default function Sidebar({
           confirmarCalibracao={confirmarCalibracao}
           desativarFerramenta={desativarFerramenta}
           escalaAtual={escalaAtual}
+          onImportarDivisoesDxf={onImportarDivisoesDxf}
         />
       );
     }

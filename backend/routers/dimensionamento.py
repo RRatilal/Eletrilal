@@ -2,6 +2,7 @@
 Endpoints e lógica de dimensionamento elétrico, divisão automática e fiação.
 """
 import json
+import math
 from typing import List, Union
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -35,6 +36,9 @@ from routers.projects import proximo_numero_circuito
 # ─── Constantes para Divisão Automática de Circuitos ────────────────────────
 LIMIAR_CARGA_EXCLUSIVA_W = 2200    # ~10A — cargas acima viram TUE
 LIMIAR_BIFASICO_SUGERIDO_W = 5000  # cargas muito altas sugerem bifásico
+# Prática corrente em habitação (projeto-tipo segundo as RTIEBT): cada circuito de
+# iluminação ou de tomadas de uso geral não alimenta mais de 8 pontos de utilização.
+MAX_PONTOS_POR_CIRCUITO = 8
 PALAVRAS_AREA_MOLHADA = [
     "cozinha", "w.c", "wc", "lavab", "lavandaria", "varanda", "banho",
     "sanit", "i.s.", "duche", "terraço", "terraco",
@@ -70,10 +74,10 @@ def _encontrar_room_do_componente(comp, rooms_shapely):
     return None
 
 
-def _distribuir_em_circuitos(componentes: list, potencia_max_por_circuito: float) -> list:
+def _distribuir_em_circuitos(componentes: list, potencia_max_por_circuito: float, max_pontos: int = None) -> list:
     """
     Agrupa uma lista de componentes em circuitos, respeitando um teto de
-    potência por circuito (bin-packing guloso, simples e previsível).
+    potência (e, opcionalmente, de pontos) por circuito — bin-packing guloso.
     """
     grupos = []
     grupo_atual = []
@@ -81,7 +85,8 @@ def _distribuir_em_circuitos(componentes: list, potencia_max_por_circuito: float
 
     for comp in sorted(componentes, key=lambda c: -(c.potencia_w or 0.0)):
         p = comp.potencia_w or 0.0
-        if grupo_atual and (potencia_atual + p) > potencia_max_por_circuito:
+        cheio = max_pontos is not None and len(grupo_atual) >= max_pontos
+        if grupo_atual and ((potencia_atual + p) > potencia_max_por_circuito or cheio):
             grupos.append(grupo_atual)
             grupo_atual = []
             potencia_atual = 0.0
@@ -97,12 +102,111 @@ def _potencia(componentes) -> float:
     return sum((c.potencia_w or 0.0) for c in componentes)
 
 
-def _distribuir_por_divisao(componentes: list, potencia_max_por_circuito: float, divisao_de) -> list:
-    """
-    Agrupa componentes em circuitos mantendo cada divisão junta sempre que cabe.
+def _centro(componentes) -> tuple:
+    return (
+        sum((c.x or 0.0) for c in componentes) / len(componentes),
+        sum((c.y or 0.0) for c in componentes) / len(componentes),
+    )
 
-    As divisões são encaixadas inteiras (first-fit decrescente pela potência);
-    só uma divisão que sozinha excede o teto é repartida por potência.
+
+def _ordenar_por_proximidade(blocos: list, origem=None) -> list:
+    """Percurso pelos blocos que passa sempre ao vizinho mais próximo, a partir do
+    bloco mais perto de ``origem`` (o quadro), melhorado com 2-opt.
+
+    Troços seguidos deste percurso formam zonas compactas da casa, mesmo com o
+    quadro encostado a uma parede (uma ordem angular falha nesse caso).
+    """
+    n = len(blocos)
+    if n < 3:
+        return list(blocos)
+    centros = [_centro(b) for b in blocos]
+    inicio = min(range(n), key=lambda i: math.dist(centros[i], origem)) if origem is not None else 0
+    caminho, livres = [inicio], set(range(n)) - {inicio}
+    while livres:
+        ultimo = centros[caminho[-1]]
+        seguinte = min(livres, key=lambda i: math.dist(ultimo, centros[i]))
+        caminho.append(seguinte)
+        livres.remove(seguinte)
+
+    d = lambda a, b: math.dist(centros[a], centros[b])
+    melhorou = True
+    while melhorou:  # 2-opt num percurso aberto (o 1.º bloco fica junto ao quadro)
+        melhorou = False
+        for i in range(1, n - 1):
+            for j in range(i + 1, n):
+                antes = d(caminho[i - 1], caminho[i]) + (d(caminho[j], caminho[j + 1]) if j + 1 < n else 0.0)
+                depois = d(caminho[i - 1], caminho[j]) + (d(caminho[i], caminho[j + 1]) if j + 1 < n else 0.0)
+                if depois < antes - 1e-9:
+                    caminho[i:j + 1] = reversed(caminho[i:j + 1])
+                    melhorou = True
+    return [blocos[i] for i in caminho]
+
+
+def _particao_por_zonas(blocos: list, potencia_max: float, max_pontos: int) -> list:
+    """Reparte uma sequência de blocos (percurso por proximidade) em troços contíguos (zonas).
+
+    Usa o menor número de circuitos que respeita os tetos; entre as partições
+    possíveis, prefere a que deixa o circuito mais leve o mais carregado possível
+    (sem circuitos residuais) e, a seguir, a que corta nas maiores distâncias.
+    """
+    n = len(blocos)
+    if n <= 1:
+        return [list(b) for b in blocos]
+    pot = [_potencia(b) for b in blocos]
+    pts = [len(b) for b in blocos]
+    peso = [max(p / potencia_max, q / max_pontos) for p, q in zip(pot, pts)]
+    centros = [_centro(b) for b in blocos]
+
+    def chave(estado):  # estado = (peso mínimo, peso máximo, soma das distâncias nos cortes, início)
+        return (round(estado[0], 2), round(estado[2], 1), -round(estado[1], 2))
+
+    melhor = None
+    for r in range(n):
+        seq = [(r + k) % n for k in range(n)]
+        acum_p, acum_q, acum_w = [0.0], [0], [0.0]
+        for i in seq:
+            acum_p.append(acum_p[-1] + pot[i])
+            acum_q.append(acum_q[-1] + pts[i])
+            acum_w.append(acum_w[-1] + peso[i])
+        estados = {(0, 0): (math.inf, 0.0, 0.0, None)}
+        for m in range(1, n + 1):
+            for j in range(1, n + 1):
+                for a in range(j):
+                    anterior = estados.get((a, m - 1))
+                    if anterior is None:
+                        continue
+                    excede = acum_p[j] - acum_p[a] > potencia_max + 1e-9 or acum_q[j] - acum_q[a] > max_pontos
+                    if excede and j - a > 1:  # um bloco sozinho fica sempre (não há alternativa)
+                        continue
+                    w = acum_w[j] - acum_w[a]
+                    corte = math.dist(centros[seq[a - 1]], centros[seq[a]]) if a > 0 else 0.0
+                    candidato = (min(anterior[0], w), max(anterior[1], w), anterior[2] + corte, a)
+                    atual = estados.get((j, m))
+                    if atual is None or chave(candidato) > chave(atual):
+                        estados[(j, m)] = candidato
+            if (n, m) in estados:
+                break
+        fim = estados[(n, m)]
+        cortes = fim[2] + (math.dist(centros[seq[-1]], centros[seq[0]]) if m > 1 else 0.0)
+        pontuacao = (-m, round(fim[0], 2), round(cortes, 1), -round(fim[1], 2))
+        if melhor is None or pontuacao > melhor[0]:
+            grupos, j, k = [], n, m
+            while k > 0:
+                a = estados[(j, k)][3]
+                grupos.append([c for i in seq[a:j] for c in blocos[i]])
+                j, k = a, k - 1
+            melhor = (pontuacao, list(reversed(grupos)))
+    return melhor[1]
+
+
+def _distribuir_por_divisao(componentes: list, potencia_max_por_circuito: float, divisao_de,
+                            max_pontos: int = MAX_PONTOS_POR_CIRCUITO, origem=None) -> list:
+    """
+    Agrupa componentes em circuitos por zonas, mantendo cada divisão junta.
+
+    Cada divisão é um bloco (só é repartida se sozinha exceder os tetos de
+    potência ou de pontos); os blocos seguem um percurso por proximidade a
+    partir do quadro e são repartidos em troços contíguos e equilibrados.
     """
     por_divisao = {}
     for comp in componentes:
@@ -110,23 +214,11 @@ def _distribuir_por_divisao(componentes: list, potencia_max_por_circuito: float,
 
     blocos = []
     for lista in por_divisao.values():
-        if _potencia(lista) > potencia_max_por_circuito:
-            blocos.extend(_distribuir_em_circuitos(lista, potencia_max_por_circuito))
+        if _potencia(lista) > potencia_max_por_circuito or len(lista) > max_pontos:
+            blocos.extend(_distribuir_em_circuitos(lista, potencia_max_por_circuito, max_pontos))
         else:
             blocos.append(lista)
-
-    grupos, cargas = [], []
-    for bloco in sorted(blocos, key=lambda b: -_potencia(b)):
-        p = _potencia(bloco)
-        for i, carga in enumerate(cargas):
-            if carga + p <= potencia_max_por_circuito:
-                grupos[i].extend(bloco)
-                cargas[i] += p
-                break
-        else:
-            grupos.append(list(bloco))
-            cargas.append(p)
-    return grupos
+    return _particao_por_zonas(_ordenar_por_proximidade(blocos, origem), potencia_max_por_circuito, max_pontos)
 
 
 def _quadro_principal(quadros: list):
@@ -383,7 +475,7 @@ def dimensionar_circuito_endpoint(
     return _compute_dimensioning(circuito, db)
 
 
-def _planear_circuitos(componentes: list, divisao_de, sufixo: str = "") -> list:
+def _planear_circuitos(componentes: list, divisao_de, sufixo: str = "", origem=None) -> list:
     """Planeia os circuitos de um quadro: (nome, componentes, fase sugerida), pela ordem de criação.
 
     Iluminação separada de tomadas; tomadas secas separadas das molhadas; cargas
@@ -399,7 +491,7 @@ def _planear_circuitos(componentes: list, divisao_de, sufixo: str = "") -> list:
         por_area[_area_da_divisao(divisao_de(comp))].append(comp)
 
     planos = []
-    grupos_luz = _distribuir_por_divisao(lampadas, LIMIAR_CARGA_EXCLUSIVA_W, divisao_de)
+    grupos_luz = _distribuir_por_divisao(lampadas, LIMIAR_CARGA_EXCLUSIVA_W, divisao_de, origem=origem)
     for i, grupo in enumerate(grupos_luz, start=1):
         nome = f"[Auto] Iluminação {i}" if len(grupos_luz) > 1 else "[Auto] Iluminação"
         planos.append((nome + sufixo, grupo, "monofasico"))
@@ -408,7 +500,7 @@ def _planear_circuitos(componentes: list, divisao_de, sufixo: str = "") -> list:
         if not lista:
             continue
         rotulo_area = "Área Seca" if area == "seca" else "Área Molhada"
-        grupos = _distribuir_por_divisao(lista, LIMIAR_CARGA_EXCLUSIVA_W, divisao_de)
+        grupos = _distribuir_por_divisao(lista, LIMIAR_CARGA_EXCLUSIVA_W, divisao_de, origem=origem)
         for i, grupo in enumerate(grupos, start=1):
             nome = f"[Auto] TUG {rotulo_area} {i}" if len(grupos) > 1 else f"[Auto] TUG {rotulo_area}"
             planos.append((nome + sufixo, grupo, "monofasico"))
@@ -551,7 +643,8 @@ def dividir_circuitos_automatico(project_id: int, db: Session = Depends(get_db))
         if not comps_quadro:
             continue
         sufixo = f" — {nome_do_quadro(quadro)}" if varios_quadros else ""
-        planos_quadro = _planear_circuitos(comps_quadro, divisao_de, sufixo)
+        origem_quadro = (quadro.x or 0.0, quadro.y or 0.0) if quadro is not None else None
+        planos_quadro = _planear_circuitos(comps_quadro, divisao_de, sufixo, origem_quadro)
         fases = _fases_dos_planos(planos_quadro, quadro, db, project_id) if quadro is not None else {}
         for indice, (nome, grupo, fase_sugerida) in enumerate(planos_quadro):
             fase, lista_fases = fases.get(indice, (fase_sugerida, None))

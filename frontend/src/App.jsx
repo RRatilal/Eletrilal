@@ -294,6 +294,20 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
     setRooms((prev) => [...prev, ...novasRooms]);
     toast.success(`✓ Planta importada — ${novasRooms.length} divisões criadas`);
   }
+  async function handleImportarDivisoesDxf() {
+    try {
+      const { criadas, detetadas, ignoradas } = await api.importarDivisoesDxf(projeto.id);
+      if (criadas.length) setRooms((prev) => [...prev, ...criadas]);
+      if (detetadas === 0) {
+        toast.info("O DXF não tem contornos de divisões com nome.");
+      } else {
+        const extra = ignoradas ? ` (${ignoradas} já existiam)` : "";
+        toast.success(`${criadas.length} divisões importadas do DXF${extra}`);
+      }
+    } catch (e) {
+      toast.error(`Erro ao importar divisões: ${e.message}`);
+    }
+  }
 
   // ─── Refresh data (após divisão automática de circuitos) ───────────────
   const handleRefreshData = useCallback(async () => {
@@ -455,6 +469,7 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
             confirmarCrop={confirmarCrop} confirmarLimpeza={confirmarLimpeza} confirmarCalibracao={confirmarCalibracao}
             desativarFerramenta={desativarFerramenta}
             escalaAtual={canvasRefs?.floorPlanGroupRef?.current?.scaleX || 1}
+            onImportarDivisoesDxf={handleImportarDivisoesDxf}
           />
         </>
       )}
