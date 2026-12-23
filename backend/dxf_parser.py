@@ -362,6 +362,172 @@ def extrair_divisoes(caminho_arquivo: str) -> list:
     return divisoes
 
 
+# ─── Portas ─────────────────────────────────────────────────────────────────
+# Em planta, uma porta de batente é um arco de ~90° centrado na dobradiça, com
+# raio igual à largura da folha, e a folha desenhada na posição aberta.
+RAIO_FOLHA_MIN_M = 0.40
+RAIO_FOLHA_MAX_M = 1.30
+VARRIMENTO_PORTA_GRAUS = (75.0, 105.0)
+# Blocos/camadas de portas (os arcos de outros blocos — sanitas, móveis — não contam).
+PADRAO_BLOCO_PORTA = re.compile(r"porta|door|puerta|porte|t[üu]r", re.IGNORECASE)
+TOLERANCIA_FOLHA_M = 0.06    # afastamento máximo da folha à linha do raio
+TOLERANCIA_PAREDE_M = 0.10   # idem, para a face da parede que continua depois do fecho
+DISTANCIA_PIVO_M = 0.05      # arcos com o mesmo centro = porta pivotante
+DISTANCIA_FOLHAS_DUPLAS_M = 0.15  # fechos que se encontram = porta de duas folhas
+
+
+def _ler_segmentos_e_arcos(entidades, segmentos: list, arcos: list):
+    for entidade in entidades:
+        tipo = entidade.dxftype()
+        try:
+            if tipo == "ARC":
+                arcos.append(entidade)
+            elif tipo == "LINE":
+                segmentos.append(((entidade.dxf.start.x, entidade.dxf.start.y),
+                                  (entidade.dxf.end.x, entidade.dxf.end.y)))
+            elif tipo in ("LWPOLYLINE", "POLYLINE"):
+                if tipo == "LWPOLYLINE":
+                    pontos = [(p[0], p[1]) for p in entidade.get_points("xy")]
+                else:
+                    pontos = [(v.dxf.location.x, v.dxf.location.y) for v in entidade.vertices]
+                if entidade.is_closed and len(pontos) > 2:
+                    pontos.append(pontos[0])
+                segmentos.extend(zip(pontos, pontos[1:]))
+        except Exception:
+            continue
+
+
+def _lado_aberto(centro, raio, direcoes, segmentos, fator) -> int:
+    """Qual dos dois extremos do arco é a posição aberta da folha (0 ou 1), ou None.
+
+    Cada lado ganha um ponto se tiver uma folha desenhada ao longo do raio (linha
+    ou retângulo estreito que sai da dobradiça e não passa do arco) e perde um se
+    a face da parede continuar nessa direção depois do arco — isso só acontece
+    do lado do fecho, onde a folha encosta quando a porta está fechada.
+    """
+    tol_folha = TOLERANCIA_FOLHA_M / fator
+    tol_parede = TOLERANCIA_PAREDE_M / fator
+    margem = 0.10 / fator
+    pontuacao = []
+    for ux, uy in direcoes:
+        folha = parede = False
+        for (ax, ay), (bx, by) in segmentos:
+            ta = (ax - centro[0]) * ux + (ay - centro[1]) * uy
+            tb = (bx - centro[0]) * ux + (by - centro[1]) * uy
+            sa = abs((ax - centro[0]) * uy - (ay - centro[1]) * ux)
+            sb = abs((bx - centro[0]) * uy - (by - centro[1]) * ux)
+            t0, t1 = min(ta, tb), max(ta, tb)
+            if max(sa, sb) <= tol_folha and t0 >= -margem and t1 <= raio + margem and t1 - t0 >= 0.5 * raio:
+                folha = True
+            if max(sa, sb) <= tol_parede and t0 >= raio - 1.5 * margem and t1 >= raio + 2.5 * margem:
+                parede = True
+        pontuacao.append(int(folha) - int(parede))
+    if pontuacao[0] == pontuacao[1]:
+        return None
+    return 0 if pontuacao[0] > pontuacao[1] else 1
+
+
+def _agrupar_folhas(folhas: list) -> list:
+    """Junta folhas da mesma porta: pivotantes (mesmo centro) e de duas folhas (fechos juntos)."""
+    pai = list(range(len(folhas)))
+
+    def raiz(i):
+        while pai[i] != i:
+            pai[i] = pai[pai[i]]
+            i = pai[i]
+        return i
+
+    for i in range(len(folhas)):
+        for j in range(i + 1, len(folhas)):
+            a, b = folhas[i], folhas[j]
+            if (math.dist(a["dobradica"], b["dobradica"]) <= DISTANCIA_PIVO_M
+                    or math.dist(a["fecho"], b["fecho"]) <= DISTANCIA_FOLHAS_DUPLAS_M):
+                pai[raiz(j)] = raiz(i)
+    grupos = {}
+    for i, folha in enumerate(folhas):
+        grupos.setdefault(raiz(i), []).append(folha)
+    portas = []
+    for grupo in grupos.values():
+        grupo.sort(key=lambda f: -f["largura"])
+        if len(grupo) == 1:
+            tipo = "batente"
+        elif math.dist(grupo[0]["dobradica"], grupo[1]["dobradica"]) <= DISTANCIA_PIVO_M:
+            tipo = "pivotante"
+        else:
+            tipo = "duas_folhas"
+        portas.append({"tipo": tipo, "folhas": grupo})
+    return portas
+
+
+def extrair_portas(caminho_arquivo: str) -> dict:
+    """Portas de batente desenhadas no DXF, com a dobradiça, o fecho e o sentido de abertura.
+
+    Usa os arcos de ~90° com raio de folha de porta (0,40–1,30 m) que estão no
+    model space ou em blocos/camadas de portas. O centro do arco é a dobradiça; o
+    extremo onde a folha está desenhada é a posição aberta (lado para onde a porta
+    abre) e o outro é o fecho (ombreira do lado do puxador). Arcos em que não se
+    consegue distinguir os dois lados são contados em ``ambiguas`` e ignorados.
+    As coordenadas vêm no referencial de ``extrair_geometria`` (metros, com offset).
+
+    Devolve ``{"portas": [{"tipo", "folhas": [{"dobradica", "fecho", "aberta",
+    "largura"}]}], "ambiguas": int}`` — a folha maior primeiro.
+    """
+    from ezdxf import disassemble
+    from shapely.strtree import STRtree
+
+    doc = _ler_documento(caminho_arquivo)
+    fator, _ = _obter_fator_conversao(doc)
+    offset = extrair_geometria(caminho_arquivo, doc=doc)["offset"]
+    msp = doc.modelspace()
+
+    segmentos, arcos = [], []
+    _ler_segmentos_e_arcos(msp, segmentos, arcos)
+    blocos_porta = [
+        e for e in msp.query("INSERT")
+        if PADRAO_BLOCO_PORTA.search(e.dxf.name) or PADRAO_BLOCO_PORTA.search(e.dxf.layer)
+    ]
+    if blocos_porta:
+        try:
+            _ler_segmentos_e_arcos(disassemble.recursive_decompose(blocos_porta), segmentos, arcos)
+        except Exception:
+            pass
+
+    linhas = [LineString(s) for s in segmentos]
+    arvore = STRtree(linhas) if linhas else None
+    paraM = lambda x, y: [round(x * fator - offset["x"], 4), round(y * fator - offset["y"], 4)]
+
+    folhas, ambiguas = [], 0
+    for arco in arcos:
+        try:
+            raio = float(arco.dxf.radius)
+            varrimento = (arco.dxf.end_angle - arco.dxf.start_angle) % 360.0
+            if not (RAIO_FOLHA_MIN_M <= raio * fator <= RAIO_FOLHA_MAX_M):
+                continue
+            if not (VARRIMENTO_PORTA_GRAUS[0] <= varrimento <= VARRIMENTO_PORTA_GRAUS[1]):
+                continue
+            centro_wcs = arco.ocs().to_wcs(arco.dxf.center)
+            centro = (centro_wcs.x, centro_wcs.y)
+            extremos = [(p.x, p.y) for p in (arco.start_point, arco.end_point)]
+        except Exception:
+            continue
+        direcoes = [((px - centro[0]) / raio, (py - centro[1]) / raio) for px, py in extremos]
+        perto = []
+        if arvore is not None:
+            zona = Point(centro).buffer(raio + 0.6 / fator)
+            perto = [segmentos[i] for i in arvore.query(zona)]
+        lado = _lado_aberto(centro, raio, direcoes, perto, fator)
+        if lado is None:
+            ambiguas += 1
+            continue
+        folhas.append({
+            "dobradica": paraM(*centro),
+            "fecho": paraM(*extremos[1 - lado]),
+            "aberta": paraM(*extremos[lado]),
+            "largura": round(raio * fator, 3),
+        })
+    return {"portas": _agrupar_folhas(folhas), "ambiguas": ambiguas}
+
+
 def exportar_dxf(caminho_saida: str, componentes: list, geometria_base: dict = None, offset: dict = None, unidades_originais: int = 6):
     """
     Gera um novo DXF com os componentes elétricos desenhados como blocos/círculos

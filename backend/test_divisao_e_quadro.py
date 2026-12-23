@@ -356,3 +356,253 @@ def test_zonas_com_quadro_encostado_a_uma_ponta(client):
     grupos = sorted(map(sorted, (set(v) for v in _membros(client, pid).values())))
     esperado = sorted(map(sorted, (ids["Perto A"] | ids["Perto B"], ids["Longe A"] | ids["Longe B"])))
     assert grupos == esperado
+
+
+def _dxf_com_portas(caminho):
+    """DXF em mm: Quarto, Corredor e Varanda, com paredes de 15 cm e duas portas.
+
+    - Corredor → Quarto: 0,90 m, dobradiça em (1000, 3000), abre para dentro do quarto.
+    - Quarto → Varanda: 0,80 m, dobradiça em (4150, 1000), abre para a varanda.
+    Também tem um arco de 180° e um bloco de sanita com arco, que não são portas.
+    """
+    import ezdxf
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4  # mm
+    msp = doc.modelspace()
+    zonas = {
+        "Quarto": [(0, 0), (4000, 0), (4000, 3000), (0, 3000)],
+        "Corredor": [(0, 3150), (4000, 3150), (4000, 4500), (0, 4500)],
+        "Varanda": [(4150, 0), (7000, 0), (7000, 3000), (4150, 3000)],
+    }
+    for nome, pontos in zonas.items():
+        msp.add_lwpolyline(pontos, close=True, dxfattribs={"layer": "Zona"})
+        cx = sum(p[0] for p in pontos) / 4
+        cy = sum(p[1] for p in pontos) / 4
+        msp.add_mtext(nome, dxfattribs={"layer": "Zona", "insert": (cx, cy)})
+    paredes = [
+        # parede Quarto | Corredor (y 3000–3150), vão x 1000–1900
+        ((0, 3000), (1000, 3000)), ((1900, 3000), (4000, 3000)),
+        ((0, 3150), (1000, 3150)), ((1900, 3150), (4000, 3150)),
+        ((1000, 3000), (1000, 3150)), ((1900, 3000), (1900, 3150)),
+        # parede Quarto | Varanda (x 4000–4150), vão y 1000–1800
+        ((4000, 0), (4000, 1000)), ((4000, 1800), (4000, 3000)),
+        ((4150, 0), (4150, 1000)), ((4150, 1800), (4150, 3000)),
+        ((4000, 1000), (4150, 1000)), ((4000, 1800), (4150, 1800)),
+    ]
+    for a, b in paredes:
+        msp.add_line(a, b, dxfattribs={"layer": "Paredes"})
+    # Porta 1: folha aberta para baixo (para dentro do quarto)
+    msp.add_arc((1000, 3000), 900, 270, 360, dxfattribs={"layer": "Portas"})
+    msp.add_lwpolyline([(1000, 3000), (1040, 3000), (1040, 2100), (1000, 2100)], close=True, dxfattribs={"layer": "Portas"})
+    # Porta 2: folha aberta para a direita (para a varanda)
+    msp.add_arc((4150, 1000), 800, 0, 90, dxfattribs={"layer": "Portas"})
+    msp.add_lwpolyline([(4150, 1000), (4950, 1000), (4950, 1040), (4150, 1040)], close=True, dxfattribs={"layer": "Portas"})
+    # Não são portas
+    msp.add_arc((2000, 1000), 600, 0, 180)
+    sanita = doc.blocks.new(name="Sanita")
+    sanita.add_arc((0, 0), 500, 0, 90)
+    sanita.add_line((0, 0), (500, 0))
+    msp.add_blockref("Sanita", (3000, 500))
+    doc.saveas(caminho)
+
+
+def test_extrair_portas_do_dxf(tmp_path):
+    from dxf_parser import extrair_geometria, extrair_portas
+    caminho = str(tmp_path / "portas.dxf")
+    _dxf_com_portas(caminho)
+    resultado = extrair_portas(caminho)
+    off = extrair_geometria(caminho)["offset"]
+    m = lambda x, y: [round(x - off["x"], 4), round(y - off["y"], 4)]
+    assert resultado["ambiguas"] == 0
+    folhas = sorted((p["folhas"][0] for p in resultado["portas"]), key=lambda f: -f["largura"])
+    assert [p["tipo"] for p in resultado["portas"]] == ["batente", "batente"], "o arco de 180° e o da sanita não contam"
+    quarto, varanda = folhas
+    assert (quarto["largura"], quarto["dobradica"], quarto["fecho"], quarto["aberta"]) == (0.9, m(1, 3), m(1.9, 3), m(1, 2.1))
+    assert (varanda["largura"], varanda["dobradica"], varanda["fecho"], varanda["aberta"]) == (0.8, m(4.15, 1), m(4.15, 1.8), m(4.95, 1))
+
+
+def test_interruptores_junto_as_portas(client, tmp_path):
+    """Do lado do fecho, na divisão para onde a porta abre; se abrir para a varanda,
+    fica do outro lado da parede. Uma segunda corrida não duplica."""
+    import os
+    from dxf_parser import extrair_geometria
+    caminho = str(tmp_path / "portas.dxf")
+    _dxf_com_portas(caminho)
+    off = extrair_geometria(caminho)["offset"]
+    pid = client.post("/api/projects", json={"nome": "Interruptores"}).json()["id"]
+    with open(caminho, "rb") as f:
+        resposta = client.post(f"/api/projects/{pid}/upload-dxf", files={"file": ("portas.dxf", f.read(), "application/dxf")})
+    assert resposta.status_code == 200
+    enviado = client.get(f"/api/projects/{pid}").json()["dxf_original_path"]
+    try:
+        client.post(f"/api/projects/{pid}/rooms/importar-dxf")
+        r1 = client.post(f"/api/projects/{pid}/components/interruptores-portas").json()
+        assert (r1["portas"], r1["ambiguas"], len(r1["criados"]), r1["ja_existiam"], r1["sem_divisao"]) == (2, 0, 2, 0, 0)
+        criados = sorted(r1["criados"], key=lambda c: c["y"], reverse=True)
+        posicoes = [(round(c["x"] + off["x"], 2), round(c["y"] + off["y"], 2), c["rotacao"]) for c in criados]
+        # Porta do corredor: 20 cm para lá do fecho (1,90 m), 12 cm dentro do quarto, cabeça virada para baixo.
+        assert posicoes[0] == (2.10, 2.88, 180.0)
+        # Porta da varanda: para lá do fecho (1,80 m) mas do lado do quarto, cabeça virada para o quarto.
+        assert posicoes[1] == (3.88, 2.0, -90.0)
+        assert all(c["tipo"] == "interruptor_simples" and c["circuit_id"] is None for c in criados)
+
+        r2 = client.post(f"/api/projects/{pid}/components/interruptores-portas").json()
+        assert (len(r2["criados"]), r2["ja_existiam"]) == (0, 2)
+    finally:
+        if enviado and os.path.exists(enviado):
+            os.remove(enviado)  # o upload grava em backend/data/uploads
+
+
+def test_interruptor_sem_divisoes_fica_para_onde_a_porta_abre():
+    from electrical.colocacao import posicao_interruptor as _posicao_interruptor
+    porta = {"tipo": "batente", "folhas": [{"dobradica": [4.15, 1.0], "fecho": [4.15, 1.8], "aberta": [4.95, 1.0], "largura": 0.8}]}
+    x, y, rotacao, divisao = _posicao_interruptor(porta, [])
+    assert (round(x, 2), round(y, 2), rotacao, divisao) == (4.25, 2.0, 90.0, None)
+
+
+def test_porta_dentro_de_bloco_rodado(tmp_path):
+    """Portas em blocos (comum no AutoCAD): o bloco "Porta 80" é expandido com a rotação do INSERT."""
+    import ezdxf
+    from dxf_parser import extrair_geometria, extrair_portas
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4  # mm
+    msp = doc.modelspace()
+    bloco = doc.blocks.new(name="Porta 80")
+    bloco.add_arc((0, 0), 800, 0, 90)  # fechada ao longo de +x, aberta ao longo de +y
+    bloco.add_lwpolyline([(0, 0), (40, 0), (40, 800), (0, 800)], close=True)
+    msp.add_blockref("Porta 80", (10000, 0), dxfattribs={"rotation": 90})
+    msp.add_line((10000, 800), (10000, 2000))  # parede que continua depois do fecho
+    msp.add_line((10000, 0), (10000, -1200))
+    caminho = str(tmp_path / "bloco.dxf")
+    doc.saveas(caminho)
+    off = extrair_geometria(caminho)["offset"]
+    m = lambda x, y: [round(x - off["x"], 4), round(y - off["y"], 4)]
+    (porta,) = extrair_portas(caminho)["portas"]
+    folha = porta["folhas"][0]
+    assert (folha["dobradica"], folha["fecho"], folha["aberta"]) == (m(10, 0), m(10, 0.8), m(9.2, 0))
+
+
+def test_interruptores_de_portas_vizinhas_nao_se_anulam(client, tmp_path):
+    """Duas portas lado a lado, para divisões diferentes: os interruptores ficam a
+    30 cm um do outro, cada um do seu lado da parede, e são os dois criados."""
+    import os
+    import ezdxf
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4  # mm
+    msp = doc.modelspace()
+    for nome, pontos in {
+        "Quarto A": [(0, 0), (2000, 0), (2000, 3000), (0, 3000)],
+        "Quarto B": [(2100, 0), (4000, 0), (4000, 3000), (2100, 3000)],
+        "Corredor": [(0, 3150), (4000, 3150), (4000, 4500), (0, 4500)],
+    }.items():
+        msp.add_lwpolyline(pontos, close=True, dxfattribs={"layer": "Zona"})
+        msp.add_mtext(nome, dxfattribs={"layer": "Zona", "insert": (sum(p[0] for p in pontos) / 4, sum(p[1] for p in pontos) / 4)})
+    for a, b in [((0, 3000), (1000, 3000)), ((1700, 3000), (2000, 3000)), ((2100, 3000), (2400, 3000)), ((3200, 3000), (4000, 3000)),
+                 ((0, 3150), (1000, 3150)), ((1700, 3150), (2400, 3150)), ((3200, 3150), (4000, 3150)),
+                 ((2000, 0), (2000, 3000)), ((2100, 0), (2100, 3000))]:
+        msp.add_line(a, b)
+    msp.add_arc((1000, 3000), 700, 270, 360)  # Quarto A: fecho em x = 1700
+    msp.add_lwpolyline([(1000, 3000), (1040, 3000), (1040, 2300), (1000, 2300)], close=True)
+    msp.add_arc((3200, 3000), 800, 180, 270)  # Quarto B: fecho em x = 2400
+    msp.add_lwpolyline([(3200, 3000), (3160, 3000), (3160, 2200), (3200, 2200)], close=True)
+    caminho = str(tmp_path / "vizinhas.dxf")
+    doc.saveas(caminho)
+
+    pid = client.post("/api/projects", json={"nome": "Portas vizinhas"}).json()["id"]
+    with open(caminho, "rb") as f:
+        client.post(f"/api/projects/{pid}/upload-dxf", files={"file": ("vizinhas.dxf", f.read(), "application/dxf")})
+    enviado = client.get(f"/api/projects/{pid}").json()["dxf_original_path"]
+    try:
+        client.post(f"/api/projects/{pid}/rooms/importar-dxf")
+        r = client.post(f"/api/projects/{pid}/components/interruptores-portas").json()
+        assert (r["portas"], len(r["criados"]), r["ja_existiam"]) == (2, 2, 0)
+        a, b = sorted(r["criados"], key=lambda c: c["x"])
+        assert round(b["x"] - a["x"], 2) == 0.30
+    finally:
+        if enviado and os.path.exists(enviado):
+            os.remove(enviado)  # o upload grava em backend/data/uploads
+
+
+def test_tipo_de_divisao_pelo_nome():
+    from electrical.colocacao import tipo_de_divisao
+    casos = {
+        "W.c 2": "casa_banho", "WC": "casa_banho", "I.S.": "casa_banho", "Lavabo": "casa_banho",
+        "Casa de banho": "casa_banho", "Sala de Jantar": "sala", "Sala de  Estar": "sala",
+        "Quarto 1": "quarto", "Suite": "quarto", "Cozinha ": "cozinha", "Lavandaria": "lavandaria",
+        "Corredor": "corredor", "Hall de entrada": "corredor", "Vestíbulo": "corredor",
+        "Vestiario": "arrumos", "Dispensa": "arrumos", "Arrumo": "arrumos", "Garagem": "arrumos",
+        "Varanda Principal": "exterior", "Terraço": "exterior", "Escritório": "compartimento",
+    }
+    assert {nome: tipo_de_divisao(nome) for nome in casos} == casos
+
+
+def test_gerar_cozinha_sem_portas():
+    """Cozinha de 4 × 4 m sem DXF: 2 pontos de luz, 5 tomadas de bancada e as 4 dedicadas,
+    todas junto às paredes, dentro da divisão e afastadas pelo menos 80 cm."""
+    import math
+    from shapely.geometry import Point, box
+    from electrical.colocacao import gerar_componentes
+    cozinha = box(0, 0, 4, 4)
+    resultado = gerar_componentes([("Cozinha", cozinha)], [], [])
+    comps = resultado["componentes"]
+    luzes = [c for c in comps if c["tipo"] == "lampada_simples"]
+    parede = [c for c in comps if c["tipo"].startswith("tomada")]
+    assert len(luzes) == 2 and all(c["rotulo"] is None for c in luzes), "sem interruptor, sem letra de comando"
+    dedicadas = {c["rotulo"]: (c["tipo"], c["potencia_w"]) for c in parede if c["rotulo"]}
+    assert dedicadas == {
+        "Placa vitrocerâmica": ("tomada_media", 7000.0), "Exaustor": ("tomada_alta", 200.0),
+        "Forno": ("tomada_baixa", 3500.0), "Máquina de lavar louça": ("tomada_baixa", 3300.0),
+    }
+    assert sum(1 for c in parede if c["tipo"] == "tomada_media" and not c["rotulo"]) == 5
+    assert all(cozinha.contains(Point(c["x"], c["y"])) for c in comps)
+    assert all(abs(cozinha.exterior.distance(Point(c["x"], c["y"])) - 0.10) < 1e-6 for c in parede)
+    assert min(math.dist((a["x"], a["y"]), (b["x"], b["y"])) for i, a in enumerate(parede) for b in parede[i + 1:]) >= 0.8
+    assert resultado["resumo"][0]["tomadas"] == 9
+
+
+def test_gerar_componentes_por_divisao(client, tmp_path):
+    """Quarto com duas portas (corredor e varanda) → dois comutadores de escada; o corredor
+    fica com o interruptor junto à passagem para o quarto; a varanda só leva luz.
+    Uma segunda corrida não mexe em divisões que já têm componentes."""
+    import os
+    from shapely.geometry import LineString, Point
+    from dxf_parser import extrair_geometria
+    caminho = str(tmp_path / "portas.dxf")
+    _dxf_com_portas(caminho)
+    off = extrair_geometria(caminho)["offset"]
+    pid = client.post("/api/projects", json={"nome": "Gerar"}).json()["id"]
+    sem_divisoes = client.post(f"/api/projects/{pid}/components/gerar-por-divisao")
+    assert sem_divisoes.status_code == 422
+    with open(caminho, "rb") as f:
+        client.post(f"/api/projects/{pid}/upload-dxf", files={"file": ("portas.dxf", f.read(), "application/dxf")})
+    enviado = client.get(f"/api/projects/{pid}").json()["dxf_original_path"]
+    try:
+        client.post(f"/api/projects/{pid}/rooms/importar-dxf")
+        r = client.post(f"/api/projects/{pid}/components/gerar-por-divisao").json()
+        resumo = {linha["divisao"]: (linha["tipo_divisao"], linha["luzes"], linha["tomadas"], linha["interruptores"]) for linha in r["resumo"]}
+        assert resumo == {
+            "Quarto": ("quarto", 1, 3, 2),
+            "Corredor": ("corredor", 2, 1, 1),
+            "Varanda": ("exterior", 1, 0, 0),
+        }
+        rooms = {room["nome"]: room for room in client.get(f"/api/projects/{pid}/rooms").json()}
+        from shapely.geometry import shape
+        import json as _json
+        poligonos = {n: shape(_json.loads(room["poligono_geojson"])) for n, room in rooms.items()}
+        no_quarto = [c for c in r["criados"] if poligonos["Quarto"].contains(Point(c["x"], c["y"]))]
+        assert sorted(c["tipo"] for c in no_quarto if c["tipo"].startswith("interruptor")) == ["interruptor_paralelo"] * 2
+        assert [c["rotulo"] for c in no_quarto if c["tipo"] == "lampada_simples"] == ["a"]
+        luz = next(c for c in no_quarto if c["tipo"] == "lampada_simples")
+        assert (round(luz["x"] + off["x"], 1), round(luz["y"] + off["y"], 1)) == (2.0, 1.5), "centro do quarto"
+        # Nenhuma tomada nos vãos das portas (nem a menos de 35 cm deles)
+        vaos = [LineString([(1 - off["x"], 3 - off["y"]), (1.9 - off["x"], 3 - off["y"])]),
+                LineString([(4.15 - off["x"], 1 - off["y"]), (4.15 - off["x"], 1.8 - off["y"])])]
+        tomadas = [c for c in r["criados"] if c["tipo"].startswith("tomada")]
+        assert all(v.distance(Point(c["x"], c["y"])) > 0.35 for v in vaos for c in tomadas)
+        assert all(c["circuit_id"] is None for c in r["criados"])
+
+        r2 = client.post(f"/api/projects/{pid}/components/gerar-por-divisao").json()
+        assert len(r2["criados"]) == 0 and len(r2["ignoradas"]) == 3
+    finally:
+        if enviado and os.path.exists(enviado):
+            os.remove(enviado)  # o upload grava em backend/data/uploads

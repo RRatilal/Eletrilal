@@ -96,6 +96,10 @@ export const api = {
     }),
   apagarComponente: (componentId) =>
     request(`/components/${componentId}`, { method: "DELETE" }),
+  criarInterruptoresPortas: (projectId) =>
+    request(`/projects/${projectId}/components/interruptores-portas`, { method: "POST" }),
+  gerarComponentesPorDivisao: (projectId) =>
+    request(`/projects/${projectId}/components/gerar-por-divisao`, { method: "POST" }),
 
   // Circuits
   listarCircuitos: (projectId) => request(`/projects/${projectId}/circuits`),

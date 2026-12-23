@@ -22,10 +22,21 @@ export default function PainelPlanta({
   desativarFerramenta,
   escalaAtual,
   onImportarDivisoesDxf,
+  onInterruptoresDasPortas,
 }) {
   // Controles de expansão (acordeão)
   const [expandido, setExpandido] = useState(null);
-  const [importando, setImportando] = useState(false);
+  // Ação "a partir do DXF" em curso: null | "divisoes" | "interruptores"
+  const [ocupado, setOcupado] = useState(null);
+
+  async function executar(acao, funcao) {
+    setOcupado(acao);
+    try {
+      await funcao();
+    } finally {
+      setOcupado(null);
+    }
+  }
 
   function toggleExpand(tool) {
     setExpandido((prev) => (prev === tool ? null : tool));
@@ -218,26 +229,39 @@ export default function PainelPlanta({
         </div>
       </div>
 
-      {/* Divisões já desenhadas no DXF (zonas/compartimentos com nome) */}
-      {onImportarDivisoesDxf && !activeTool && (
+      {/* A partir do DXF: divisões (zonas com nome) e interruptores junto às portas */}
+      {(onImportarDivisoesDxf || onInterruptoresDasPortas) && !activeTool && (
         <div className="planta-importar-divisoes">
-          <p className="painel-planta-desc">
-            Cria as divisões a partir dos contornos com nome que o DXF já traz.
-          </p>
-          <button
-            className="btn-confirm-tool btn-crop"
-            disabled={importando}
-            onClick={async () => {
-              setImportando(true);
-              try {
-                await onImportarDivisoesDxf();
-              } finally {
-                setImportando(false);
-              }
-            }}
-          >
-            {importando ? "A importar…" : "Importar divisões do DXF"}
-          </button>
+          {onImportarDivisoesDxf && (
+            <>
+              <p className="painel-planta-desc">
+                Cria as divisões a partir dos contornos com nome que o DXF já traz.
+              </p>
+              <button
+                className="btn-confirm-tool btn-crop"
+                disabled={ocupado !== null}
+                onClick={() => executar("divisoes", onImportarDivisoesDxf)}
+              >
+                {ocupado === "divisoes" ? "A importar…" : "Importar divisões do DXF"}
+              </button>
+            </>
+          )}
+          {onInterruptoresDasPortas && (
+            <>
+              <p className="painel-planta-desc">
+                Põe um interruptor junto a cada porta do DXF, do lado do fecho e
+                dentro da divisão para onde a porta abre. Importe as divisões
+                primeiro para os interruptores ficarem na divisão certa.
+              </p>
+              <button
+                className="btn-confirm-tool btn-crop"
+                disabled={ocupado !== null}
+                onClick={() => executar("interruptores", onInterruptoresDasPortas)}
+              >
+                {ocupado === "interruptores" ? "A colocar…" : "Interruptores junto às portas"}
+              </button>
+            </>
+          )}
         </div>
       )}
 

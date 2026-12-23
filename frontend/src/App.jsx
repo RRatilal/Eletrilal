@@ -309,6 +309,29 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
     }
   }
 
+  async function handleInterruptoresDasPortas() {
+    try {
+      const { criados, portas, ja_existiam, sem_divisao } = await api.criarInterruptoresPortas(projeto.id);
+      if (criados.length) {
+        gravar({ componentes, geometria });
+        setComponentes((prev) => [...prev, ...criados]);
+      }
+      if (portas === 0) {
+        toast.info("O DXF não tem portas de batente reconhecíveis.");
+        return;
+      }
+      const notas = [];
+      if (ja_existiam) notas.push(`${ja_existiam} já tinham interruptor`);
+      if (sem_divisao) notas.push(`${sem_divisao} sem divisão interior`);
+      const extra = notas.length ? ` (${notas.join(", ")})` : "";
+      const mensagem = `${criados.length} interruptores colocados junto às portas${extra}`;
+      if (criados.length) toast.success(mensagem);
+      else toast.info(mensagem);
+    } catch (e) {
+      toast.error(`Erro ao colocar interruptores: ${e.message}`);
+    }
+  }
+
   // ─── Refresh data (após divisão automática de circuitos) ───────────────
   const handleRefreshData = useCallback(async () => {
     if (!projeto?.id) return;
@@ -470,6 +493,7 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
             desativarFerramenta={desativarFerramenta}
             escalaAtual={canvasRefs?.floorPlanGroupRef?.current?.scaleX || 1}
             onImportarDivisoesDxf={handleImportarDivisoesDxf}
+            onInterruptoresDasPortas={handleInterruptoresDasPortas}
           />
         </>
       )}

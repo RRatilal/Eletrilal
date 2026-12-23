@@ -2,18 +2,33 @@
 Endpoints de CRUD para componentes, conexões e operações em lote.
 """
 import json
+import math
+import os
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
+from shapely.geometry import shape
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 import models
 import schemas
 from database import get_db
+from dxf_parser import DXFParseError, extrair_portas
+from electrical.colocacao import DISTANCIA_DUPLICADO_M, divisao_em, gerar_componentes, posicao_interruptor
 from electrical.routing import normalizar_circuitos_bloqueados as _normalizar_circuitos_bloqueados
 
 router = APIRouter(tags=["components"])
+
+def _divisoes_do_projeto(db: Session, project_id: int) -> list:
+    """[(nome, geometria shapely)] das divisões do projeto (ignora GeoJSON inválido)."""
+    divisoes = []
+    for room in db.query(models.Room).filter(models.Room.project_id == project_id).all():
+        try:
+            divisoes.append((room.nome, shape(json.loads(room.poligono_geojson))))
+        except Exception:
+            continue
+    return divisoes
 
 
 # ---------- Components ----------
@@ -40,6 +55,109 @@ def criar_componente(project_id: int, payload: schemas.ComponentCreate, db: Sess
 @router.get("/projects/{project_id}/components", response_model=List[schemas.ComponentOut])
 def listar_componentes(project_id: int, db: Session = Depends(get_db)):
     return db.query(models.Component).filter(models.Component.project_id == project_id).all()
+
+
+@router.post("/projects/{project_id}/components/interruptores-portas")
+def criar_interruptores_das_portas(project_id: int, db: Session = Depends(get_db)):
+    """Põe um interruptor simples junto a cada porta de batente do DXF original.
+
+    Fica do lado do fecho (puxador), a 20 cm da ombreira e 10 cm da parede,
+    dentro da divisão para onde a porta abre (ou do outro lado, se esse for
+    exterior). Não duplica: uma porta que já tem um interruptor a menos de
+    60 cm, na mesma divisão, é saltada. Os interruptores ficam sem circuito.
+    """
+    projeto = db.query(models.Project).filter(models.Project.id == project_id).first()
+    if not projeto:
+        raise HTTPException(status_code=404, detail="Projeto não encontrado.")
+    if not projeto.dxf_original_path or not os.path.exists(projeto.dxf_original_path):
+        raise HTTPException(status_code=404, detail="Este projeto não tem ficheiro DXF associado.")
+    try:
+        resultado = extrair_portas(projeto.dxf_original_path)
+    except DXFParseError as e:
+        raise HTTPException(status_code=422, detail=f"Erro ao ler as portas do DXF: {str(e)}")
+
+    divisoes = _divisoes_do_projeto(db, project_id)
+    # Interruptores já existentes, com a divisão onde estão: só contam como
+    # duplicado os da mesma divisão (portas vizinhas de divisões diferentes
+    # podem ter interruptores a poucos centímetros, de cada lado da parede).
+    existentes = [
+        (c.x or 0.0, c.y or 0.0, divisao_em(divisoes, c.x or 0.0, c.y or 0.0))
+        for c in db.query(models.Component).filter(models.Component.project_id == project_id).all()
+        if str(c.tipo or "").startswith("interruptor")
+    ]
+
+    criados, ja_existiam, sem_divisao = [], 0, 0
+    for porta in resultado["portas"]:
+        posicao = posicao_interruptor(porta, divisoes)
+        if posicao is None:
+            sem_divisao += 1
+            continue
+        x, y, rotacao, divisao = posicao
+        if any(math.dist((x, y), (ex, ey)) < DISTANCIA_DUPLICADO_M and edivisao == divisao
+               for ex, ey, edivisao in existentes):
+            ja_existiam += 1
+            continue
+        componente = models.Component(
+            project_id=project_id, tipo="interruptor_simples",
+            x=round(x, 4), y=round(y, 4), rotacao=rotacao, potencia_w=0.0,
+        )
+        db.add(componente)
+        criados.append(componente)
+        existentes.append((x, y, divisao))
+    db.commit()
+    for componente in criados:
+        db.refresh(componente)
+    return {
+        "portas": len(resultado["portas"]),
+        "ambiguas": resultado["ambiguas"],
+        "ja_existiam": ja_existiam,
+        "sem_divisao": sem_divisao,
+        "criados": [schemas.ComponentOut.model_validate(c) for c in criados],
+    }
+
+
+@router.post("/projects/{project_id}/components/gerar-por-divisao")
+def gerar_componentes_por_divisao(project_id: int, db: Session = Depends(get_db)):
+    """Pré-projeto automático: luzes, tomadas e interruptores em cada divisão.
+
+    Segue os pontos recomendados por tipo de divisão (sala, quarto, cozinha,
+    casa de banho...) — ver ``electrical/colocacao.py``. Os interruptores vão
+    para junto das portas do DXF, se o projeto tiver DXF. Só preenche divisões
+    que ainda não têm luzes nem tomadas; os componentes ficam sem circuito.
+    """
+    projeto = db.query(models.Project).filter(models.Project.id == project_id).first()
+    if not projeto:
+        raise HTTPException(status_code=404, detail="Projeto não encontrado.")
+    divisoes = _divisoes_do_projeto(db, project_id)
+    if not divisoes:
+        raise HTTPException(status_code=422, detail="O projeto não tem divisões: importe-as do DXF ou desenhe-as primeiro.")
+    portas = []
+    if projeto.dxf_original_path and os.path.exists(projeto.dxf_original_path):
+        try:
+            portas = extrair_portas(projeto.dxf_original_path)["portas"]
+        except DXFParseError:
+            portas = []  # sem portas: os interruptores ficam junto às passagens entre divisões
+
+    existentes = db.query(models.Component).filter(models.Component.project_id == project_id).all()
+    resultado = gerar_componentes(divisoes, portas, existentes)
+    criados = []
+    for dados in resultado["componentes"]:
+        componente = models.Component(
+            project_id=project_id, tipo=dados["tipo"],
+            x=round(dados["x"], 4), y=round(dados["y"], 4), rotacao=dados["rotacao"],
+            potencia_w=dados["potencia_w"], rotulo=dados["rotulo"],
+        )
+        db.add(componente)
+        criados.append(componente)
+    db.commit()
+    for componente in criados:
+        db.refresh(componente)
+    return {
+        "portas": len(portas),
+        "resumo": resultado["resumo"],
+        "ignoradas": resultado["ignoradas"],
+        "criados": [schemas.ComponentOut.model_validate(c) for c in criados],
+    }
 
 
 @router.patch("/components/{component_id}", response_model=schemas.ComponentOut)

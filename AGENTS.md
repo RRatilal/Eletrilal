@@ -93,6 +93,7 @@ backend/
     validator.py          # power-limit / proximity checks
     phases.py             # phase allocation / balancing helpers
     routing.py            # connection-graph routing (Dijkstra, cable lengths)
+    colocacao.py          # auto placement: switches at doors, lights/sockets per room type (Voltimum guide)
   routers/
     projects.py           # projects, rooms (incl. batch delete), circuits CRUD + geometry
     components.py         # components + connections CRUD and batch ops
@@ -110,6 +111,9 @@ Import helpers from the module that owns them (e.g. `routers.dimensionamento`, `
 - `POST /circuits/{id}/dimensionamento` — single-circuit sizing (Dijkstra on connection graph for wire length)
 - `POST /projects/{id}/dimensionamento-global` — size all circuits
 - `POST /projects/{id}/upload-dxf`, `import-pdf-plant`, `pdf-to-dxf/preview`, `pdf-to-dxf/convert`
+- `POST /projects/{id}/rooms/importar-dxf` — rooms from named closed outlines in the DXF (`extrair_divisoes`)
+- `POST /projects/{id}/components/interruptores-portas` — one `interruptor_simples` per swing door (`extrair_portas`: arc = hinge, drawn leaf = open side), latch side, inside the room the door opens into
+- `POST /projects/{id}/components/gerar-por-divisao` — pre-design: lights, general/dedicated sockets and switches in every room without lights/sockets (`electrical/colocacao.py`); needs rooms, uses DXF doors when present
 - `GET /projects/{id}/export/dxf`
 - Uploads: `backend/data/uploads/` (50 MB max); exports: `backend/data/exports/`
 
@@ -164,7 +168,7 @@ frontend/src/
 - README is outdated (still describes early “Fase 1”; many listed “missing” features now exist: autosave, undo/redo, connections UI, PDF import)
 - `knowledge.md` may also lag; trust code + this file over old docs when they conflict
 - `Connection` is fully wired in API + canvas (not a Phase 7 stub anymore)
-- Rooms are not auto-inferred from DXF walls; geometry is raw lines/polylines unless user creates rooms
+- Rooms are not inferred from DXF walls: they come from named closed outlines (ArchiCAD zones etc.) via `rooms/importar-dxf`, or the user draws them. Canvas geometry is raw lines/polylines/circles (ARCs such as door swings are not drawn)
 - CSS `transform` on Sidebar traps `position: fixed` children — modals (e.g. calibration) use `createPortal` to `document.body`
 - Gitignore: `data/*.db`, `data/uploads/`, `data/exports/`, `venv/`, `node_modules/`, `dist/` — runtime DB/WAL files may show as dirty locally
 

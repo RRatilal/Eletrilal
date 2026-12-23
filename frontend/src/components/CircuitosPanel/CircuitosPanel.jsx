@@ -61,6 +61,7 @@ export default function CircuitosPanel({
   const [calculating, setCalculating] = useState({});
   const [calculatingAll, setCalculatingAll] = useState(false);
   const [dividindo, setDividindo] = useState(false);
+  const [gerando, setGerando] = useState(false);
   const [globalResults, setGlobalResults] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
   const [expandedQuadros, setExpandedQuadros] = useState({});
@@ -215,6 +216,25 @@ export default function CircuitosPanel({
       toast.success("Circuito apagado");
     } catch (err) {
       toast.error(`Erro ao apagar circuito: ${err.message}`);
+    }
+  }
+
+  async function gerarComponentesPorDivisao() {
+    setGerando(true);
+    try {
+      const { criados, resumo, ignoradas } = await api.gerarComponentesPorDivisao(projectId);
+      const extra = ignoradas.length ? ` (${ignoradas.length} divisões já tinham componentes)` : "";
+      if (criados.length === 0) {
+        toast.info(`Nenhum componente colocado${extra}.`);
+        return;
+      }
+      toast.success(`${criados.length} componentes colocados em ${resumo.length} divisões${extra}`);
+      toast.warning("Reveja as tomadas das casas de banho: não podem ficar nos volumes 0 e 1.");
+      if (onRefreshData) await onRefreshData();
+    } catch (err) {
+      toast.error(`Erro ao colocar componentes: ${err.message}`);
+    } finally {
+      setGerando(false);
     }
   }
 
@@ -515,6 +535,24 @@ export default function CircuitosPanel({
 
         {/* Botões de ações em lote */}
         <div className="dim-global-section">
+          <button
+            className="btn-dividir-auto"
+            onClick={gerarComponentesPorDivisao}
+            disabled={gerando}
+            title={`Colocar componentes nas divisões
+
+Em cada divisão que ainda não tem luzes nem tomadas, coloca os pontos
+recomendados para o tipo de divisão (sala, quarto, cozinha, casa de banho,
+corredor, arrumos, lavandaria, varanda): pontos de luz no teto, tomadas
+junto às paredes (incluindo as dedicadas da cozinha e da lavandaria) e
+interruptores junto às portas do DXF.
+
+Precisa das divisões (importe-as do DXF ou desenhe-as). Os componentes
+ficam sem circuito: use a seguir "Dividir Circuitos Automaticamente".`}
+          >
+            {gerando ? "A colocar..." : "🏠 Colocar Componentes nas Divisões"}
+          </button>
+
           <button
             className="btn-dividir-auto"
             onClick={dividirCircuitosAutomatico}
