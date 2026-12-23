@@ -85,7 +85,7 @@ export default function Canvas({
   const desenhadasRoomsRef = useRef(new Set());
   const handleRoomModifiedRef = useRef(null);
   // Encaminha sempre para o handler mais recente (as divisões vivem mais do que o render).
-  const onRoomModified = useCallback((grupo, w, h) => handleRoomModifiedRef.current?.(grupo, w, h), []);
+  const onRoomModified = useCallback((grupo, coordenadas) => handleRoomModifiedRef.current?.(grupo, coordenadas), []);
 
   // ─── Duplicação de Componente com Clique Direito (Mouse Button 2) ───
   useEffect(() => {
@@ -818,26 +818,11 @@ export default function Canvas({
     }
   }
 
-  async function handleRoomModified(grupo, width, height) {
+  async function handleRoomModified(grupo, coordenadas) {
     const { roomId } = grupo.data;
-    
-    // Converter de pixels de volta para metros mundiais cartesianos
-    const world_x = grupo.left / ESCALA_PX_POR_METRO;
-    const world_y = -grupo.top / ESCALA_PX_POR_METRO;
-    const world_w = width / ESCALA_PX_POR_METRO;
-    const world_h = height / ESCALA_PX_POR_METRO;
-
-    // Criar o polígono GeoJSON retangular fechado (5 pontos)
-    const geojsonObj = {
-      type: "Polygon",
-      coordinates: [[
-        [world_x, world_y],
-        [world_x + world_w, world_y],
-        [world_x + world_w, world_y - world_h],
-        [world_x, world_y - world_h],
-        [world_x, world_y]
-      ]]
-    };
+    // `coordenadas` já vem em metros do mundo, com a forma original da divisão
+    // (desenharRoom aplica a deslocação/escala do grupo a todos os vértices).
+    const geojsonObj = { type: "Polygon", coordinates: [coordenadas] };
 
     try {
       const atualizada = await api.atualizarRoom(roomId, {

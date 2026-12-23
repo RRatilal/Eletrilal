@@ -56,7 +56,28 @@ def _geometrias_room(rooms):
     return resultado
 
 
-def _bounds(geometria, componentes, rooms):
+# Folga à volta da zona do projeto quando a planta é enquadrada nela (m).
+MARGEM_ZONA_PROJETO_M = 1.5
+
+
+def _bounds_zona_projeto(componentes, rooms):
+    """Limites dos componentes e divisões (a zona com projeto elétrico), com folga."""
+    xs = [float(_valor(c, "x", 0) or 0) for c in componentes or []]
+    ys = [float(_valor(c, "y", 0) or 0) for c in componentes or []]
+    for _, pontos in _geometrias_room(rooms):
+        xs.extend(x for x, _ in pontos)
+        ys.extend(y for _, y in pontos)
+    if not xs:
+        return None
+    m = MARGEM_ZONA_PROJETO_M
+    return min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m
+
+
+def _bounds(geometria, componentes, rooms, enquadrar=False):
+    if enquadrar:
+        zona = _bounds_zona_projeto(componentes, rooms)
+        if zona is not None:
+            return zona
     xs, ys = [], []
     geometria = geometria or {}
     for linha in geometria.get("linhas", []):
@@ -82,8 +103,8 @@ def _bounds(geometria, componentes, rooms):
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _transformacao(geometria, componentes, rooms, area_x, area_y, area_w, area_h, denominador=None):
-    xmin, ymin, xmax, ymax = _bounds(geometria, componentes, rooms)
+def _transformacao(geometria, componentes, rooms, area_x, area_y, area_w, area_h, denominador=None, enquadrar=False):
+    xmin, ymin, xmax, ymax = _bounds(geometria, componentes, rooms, enquadrar)
     largura = max(xmax - xmin, 0.01)
     altura = max(ymax - ymin, 0.01)
     margem = 8
@@ -112,13 +133,19 @@ def _escala_auto(limite):
     if possiveis:
         denominador = min(possiveis)
         return denominador, f"1:{denominador}"
-    return None, f"ajuste ({1 / limite:.0f}:1)"
+    return None, f"ajuste (1:{PONTOS_POR_METRO_1_1 / limite:.0f})"
 
 
-def _desenhar_planta(canvas, geometria, componentes, conexoes, rooms, area_x, area_y, area_w, area_h, denominador):
+def _desenhar_planta(canvas, geometria, componentes, conexoes, rooms, area_x, area_y, area_w, area_h, denominador, enquadrar=False):
     ponto, escala, limites, limite = _transformacao(
-        geometria, componentes, rooms, area_x, area_y, area_w, area_h, denominador
+        geometria, componentes, rooms, area_x, area_y, area_w, area_h, denominador, enquadrar
     )
+    # A planta pode exceder a moldura quando é enquadrada na zona do projeto:
+    # tudo o que fica fora da área da planta é recortado.
+    canvas.saveState()
+    recorte = canvas.beginPath()
+    recorte.rect(area_x, area_y, area_w, area_h)
+    canvas.clipPath(recorte, stroke=0, fill=0)
     canvas.setStrokeColor(PRETO)
     canvas.setLineWidth(0.35)
     geometria = geometria or {}
@@ -261,6 +288,7 @@ def _desenhar_planta(canvas, geometria, componentes, conexoes, rooms, area_x, ar
                     canvas.setFont("Helvetica", font_sz)
                     canvas.drawCentredString(label_x, label_y - 1.5, _cortar_texto(texto_comando, 48, tamanho=font_sz))
                 canvas.restoreState()
+    canvas.restoreState()  # fim do recorte à área da planta
     return escala, limite
 
 
@@ -310,7 +338,10 @@ def gerar_pdf_projeto(caminho_saida, projeto, geometria=None, componentes=None, 
     _desenhar_legenda(canvas, margem + 10, legenda_y, 132, tipos)
 
     # Determinar escala automática a partir da área real, antes de desenhar.
-    _, _, _, limite = _transformacao(geometria or {}, componentes, rooms, planta_x, planta_y, planta_w, planta_h)
+    # Por omissão a planta é enquadrada na zona com componentes/divisões: DXFs de
+    # arquitetura trazem muitas vezes outras vistas (cobertura, implantação).
+    enquadrar = bool(config.get("enquadrar_zona_projeto", True))
+    _, _, _, limite = _transformacao(geometria or {}, componentes, rooms, planta_x, planta_y, planta_w, planta_h, enquadrar=enquadrar)
     manual = _parse_scale(config.get("escala_manual"))
     denominador = manual
     if denominador is None:
@@ -319,10 +350,10 @@ def gerar_pdf_projeto(caminho_saida, projeto, geometria=None, componentes=None, 
         escala_real = PONTOS_POR_METRO_1_1 / denominador
         if limite > 0 and escala_real > limite:
             denominador_real = PONTOS_POR_METRO_1_1 / limite
-            escala_texto = f"ajuste ({denominador_real:.0f}:1)"
+            escala_texto = f"ajuste (1:{denominador_real:.0f})"
         else:
             escala_texto = f"1:{_numero_curto(denominador)}"
-    _desenhar_planta(canvas, geometria, componentes, conexoes, rooms, planta_x, planta_y, planta_w, planta_h, denominador)
+    _desenhar_planta(canvas, geometria, componentes, conexoes, rooms, planta_x, planta_y, planta_w, planta_h, denominador, enquadrar)
     canvas.setLineWidth(0.45)
     canvas.rect(planta_x, planta_y, planta_w, planta_h, stroke=1, fill=0)
     canvas.setFont("Helvetica", 6)

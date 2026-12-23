@@ -299,6 +299,8 @@ class ExportPdfRequest(BaseModel):
         return valor
     notas: Optional[str] = None
     incluir_unifilar: bool = True
+    # Enquadra a planta na zona com componentes/divisões (ignora outras vistas do DXF).
+    enquadrar_zona_projeto: bool = True
 
     @field_validator("data")
     @classmethod

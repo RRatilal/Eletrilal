@@ -549,19 +549,19 @@ export function useFloorPlanRenderer(fabricCanvasRef, geometriaRef, floorPlanGro
     const coords = geojson.coordinates?.[0];
     if (!coords || coords.length < 4) return;
 
-    // Usar primeiro e terceiro ponto para bounding box retangular
-    const x0 = coords[0][0], y0 = coords[0][1];
-    const x2 = coords[2][0], y2 = coords[2][1];
-
-    const left = Math.min(x0, x2) * ESCALA_PX_POR_METRO;
-    const top = -Math.max(y0, y2) * ESCALA_PX_POR_METRO;
-    const width = Math.abs(x2 - x0) * ESCALA_PX_POR_METRO;
-    const height = Math.abs(y2 - y0) * ESCALA_PX_POR_METRO;
+    // Polígono completo (as divisões importadas podem ter mais de 4 vértices;
+    // antes usava-se só o 1.º e o 3.º ponto como cantos de um retângulo).
+    const pontos = coords.map(([x, y]) => ({ x: x * ESCALA_PX_POR_METRO, y: -y * ESCALA_PX_POR_METRO }));
+    const fechado = pontos.length > 1
+      && pontos[0].x === pontos[pontos.length - 1].x && pontos[0].y === pontos[pontos.length - 1].y;
+    const vertices = fechado ? pontos.slice(0, -1) : pontos;
+    const xs = vertices.map((p) => p.x), ys = vertices.map((p) => p.y);
+    const left = Math.min(...xs), top = Math.min(...ys);
+    const width = Math.max(...xs) - left, height = Math.max(...ys) - top;
 
     if (width < 2 || height < 2) return;
 
-    const rect = new fabric.Rect({
-      left, top, width, height,
+    const rect = new fabric.Polygon(vertices, {
       fill: "rgba(59, 130, 246, 0.05)",
       stroke: "rgba(59, 130, 246, 0.3)",
       strokeWidth: 1.5,
@@ -596,12 +596,24 @@ export function useFloorPlanRenderer(fabricCanvasRef, geometriaRef, floorPlanGro
     });
 
     const group = new fabric.Group([rect, label], {
-      selectable: true, evented: true,
+      selectable: true, evented: true, lockRotation: true,
     });
+    group.setControlsVisibility({ mtr: false }); // a rotação não é gravada
     group.data = { roomId: room.id };
 
     if (onModified) {
-      group.on("modified", () => onModified(group, width, height));
+      // Aplica a deslocação/escala do grupo aos vértices originais e entrega o
+      // polígono resultante em coordenadas do mundo (anel fechado, como no GeoJSON).
+      const origem = { left: group.left, top: group.top };
+      group.on("modified", () => {
+        const sx = group.scaleX || 1, sy = group.scaleY || 1;
+        const arred = (v) => Math.round(v * 10000) / 10000;
+        const coordenadas = coords.map(([x, y]) => [
+          arred((group.left + (x * ESCALA_PX_POR_METRO - origem.left) * sx) / ESCALA_PX_POR_METRO),
+          arred(-(group.top + (-y * ESCALA_PX_POR_METRO - origem.top) * sy) / ESCALA_PX_POR_METRO),
+        ]);
+        onModified(group, coordenadas);
+      });
     }
 
     canvas.add(group);

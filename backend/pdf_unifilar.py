@@ -97,7 +97,7 @@ def _desenhar_ramificacao(canvas, x_bus, y, circuito, resultado, escala=1.0, num
     x_texto = x_bus + 84
     canvas.line(x_bus + 73, y, x_texto - 4, y)
     canvas.setFont("Helvetica", 7)
-    texto_circuito = f"CIRC {_texto_numero(numero)} - {nome}"
+    texto_circuito = _valor(circuito, "rotulo_unifilar") or f"CIRC {_texto_numero(numero)} - {nome}"
     cabo_texto = _texto_numero(cabo)
     texto_cabo = f"{n_fases}#{cabo_texto}({cabo_texto})mm²"
     canvas.drawString(x_texto, y + 3, texto_circuito)
@@ -148,20 +148,27 @@ def _escolher_espacamento(contagens, altura_disponivel):
     return None
 
 
-def _tipo_fase_quadro_principal(quadros):
-    if not quadros:
-        return "trifasico"
-    q = next((item for item in quadros if _valor(item, "tipo") == "quadro"), quadros[0])
-    rotulo = _valor(q, "rotulo")
+def _dados_quadro(quadro):
+    """Configuração do quadro guardada em JSON no ``rotulo`` (ou ``{}``)."""
+    rotulo = _valor(quadro, "rotulo")
     if isinstance(rotulo, str) and rotulo.strip().startswith("{"):
         try:
             dados = json.loads(rotulo)
-            tipo = dados.get("tipo_fase") if isinstance(dados, dict) else None
-            if tipo in ("monofasico", "bifasico", "trifasico"):
-                return tipo
+            return dados if isinstance(dados, dict) else {}
         except (TypeError, ValueError):
             pass
-    return "trifasico"
+    return {}
+
+
+def _tipo_fase_de(quadro):
+    tipo = _dados_quadro(quadro).get("tipo_fase")
+    return tipo if tipo in ("monofasico", "bifasico", "trifasico") else "trifasico"
+
+
+def _tipo_fase_quadro_principal(quadros):
+    if not quadros:
+        return "trifasico"
+    return _tipo_fase_de(next((item for item in quadros if _valor(item, "tipo") == "quadro"), quadros[0]))
 
 
 def _texto_alimentacao_cabecalho(tipo_fase):
@@ -239,16 +246,47 @@ def _escolher_cabo_alimentacao(disjuntor_geral, tipo_fase="trifasico", cabo_alim
     if cabo_alimentacao:
         return str(cabo_alimentacao).strip()
     n_cond = 1 if tipo_fase == "monofasico" else 2 if tipo_fase == "bifasico" else 3
-    tabela = TABLE_IZ_B1_3COND if n_cond == 3 else TABLE_IZ_B1_2COND
-    secao_escolhida = 6.0
-    for secao, iz in tabela:
-        if secao >= 6.0 and iz > float(disjuntor_geral or 32.0):
-            secao_escolhida = secao
-            break
-    else:
-        secao_escolhida = tabela[-1][0]
-    sec_txt = _texto_numero(secao_escolhida)
+    sec_txt = _texto_numero(_secao_alimentacao(disjuntor_geral, n_cond))
     return f"{n_cond}#{sec_txt}({sec_txt})"
+
+
+def _secao_alimentacao(disjuntor, n_cond):
+    """Menor secção (≥ 6 mm²) cuja Iz (método B1) excede o calibre do disjuntor."""
+    tabela = TABLE_IZ_B1_3COND if n_cond == 3 else TABLE_IZ_B1_2COND
+    for secao, iz in tabela:
+        if secao >= 6.0 and iz > float(disjuntor or 32.0):
+            return secao
+    return tabela[-1][0]
+
+
+def _adicionar_alimentacoes_parciais(quadros, grupos, resultados):
+    """Acrescenta ao quadro pai um ramal de alimentação para cada quadro parcial.
+
+    O disjuntor do ramal é escolhido pela carga do quadro parcial (com o mesmo
+    fator de simultaneidade do disjuntor geral) e o cabo pela mesma regra do
+    cabo de alimentação geral.
+    """
+    for quadro in quadros:
+        quadro_id = _valor(quadro, "id")
+        pai = _dados_quadro(quadro).get("quadro_pai_id")
+        if pai is None or pai == quadro_id or pai not in grupos:
+            continue
+        tipo_fase = _tipo_fase_de(quadro)
+        n_fases = 1 if tipo_fase == "monofasico" else 2 if tipo_fase == "bifasico" else 3
+        disjuntor = _escolher_disjuntor_geral(grupos.get(quadro_id, []), resultados)
+        nome = _nome_quadro(quadro) or "Quadro parcial"
+        chave = f"alimentacao-{quadro_id}"
+        grupos[pai].append({
+            "id": chave,
+            "nome": f"Alimentação {nome}",
+            "rotulo_unifilar": f"ALIM. {nome}",
+            "fase": tipo_fase,
+            "fases": ["L1", "L2", "L3"][:n_fases],
+        })
+        resultados[chave] = {
+            "disjuntor_recomendado_a": disjuntor,
+            "cabo_recomendado_mm2": _secao_alimentacao(disjuntor, n_fases),
+        }
 
 
 def _desenhar_cabecalho_unifilar(canvas, largura_desenho, margem, altura_pagina, nome_projeto, tipo_fase="trifasico"):
@@ -338,7 +376,7 @@ def desenhar_diagrama_unifilar(
     Devolve o número de páginas usadas.
     """
     circuitos = list(circuitos or [])
-    resultados = resultados or {}
+    resultados = dict(resultados or {})
     quadros = list(quadros or [])
     if not quadros:
         quadros = [{"id": None, "tipo": "quadro", "rotulo": "QGBT"}]
@@ -373,6 +411,7 @@ def desenhar_diagrama_unifilar(
     diferencial = _escolher_diferencial(disjuntor_geral, diferencial)
     cabo_alim_texto = _escolher_cabo_alimentacao(disjuntor_geral, tipo_fase_principal, cabo_alimentacao)
 
+    _adicionar_alimentacoes_parciais(quadros, grupos, resultados)
     contagens = [len(grupos.get(_valor(q, "id"), [])) for q in quadros]
 
     # ─── Espaçamento global e repartição por páginas ──────────────────────

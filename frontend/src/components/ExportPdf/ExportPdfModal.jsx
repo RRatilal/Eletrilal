@@ -27,6 +27,7 @@ export default function ExportPdfModal({ projeto, onClose }) {
   const [folha, setFolha] = useState("1");
   const [notas, setNotas] = useState("");
   const [incluirUnifilar, setIncluirUnifilar] = useState(true);
+  const [enquadrarZona, setEnquadrarZona] = useState(true);
   const [disjuntorGeral, setDisjuntorGeral] = useState("");
   const [diferencial, setDiferencial] = useState("");
   const [aGerar, setAGerar] = useState(false);
@@ -60,6 +61,7 @@ export default function ExportPdfModal({ projeto, onClose }) {
         numero_folha: Math.max(1, Number(folha) || 1),
         notas: notas.trim() || null,
         incluir_unifilar: incluirUnifilar,
+        enquadrar_zona_projeto: enquadrarZona,
       };
       if (disjuntorGeral !== "" && dg > 0) payload.disjuntor_geral_a = dg;
       if (diferencial !== "" && dr > 0) payload.diferencial_a = dr;
@@ -172,6 +174,14 @@ export default function ExportPdfModal({ projeto, onClose }) {
             <span>
               <strong>Incluir diagrama unifilar</strong>
               <small>Será acrescentada uma folha vectorial com o barramento e os circuitos.</small>
+            </span>
+          </label>
+
+          <label className="export-pdf-check">
+            <input type="checkbox" checked={enquadrarZona} onChange={(e) => setEnquadrarZona(e.target.checked)} />
+            <span>
+              <strong>Enquadrar só a zona do projeto</strong>
+              <small>A planta é recortada à volta dos componentes e divisões, ignorando outras vistas do DXF.</small>
             </span>
           </label>
 

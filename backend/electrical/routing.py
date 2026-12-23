@@ -114,6 +114,34 @@ def dijkstra_multi_origem(todos_componentes: list, quadros: list, adj: dict):
     return distancias, predecessor_node, predecessor_edge
 
 
+def quadro_de_origem(todos_componentes: list, quadros: list, conexoes: list) -> dict:
+    """Quadro que alimenta cada componente: a origem do caminho mais curto pela rede de condutos.
+
+    Devolve ``{comp_id: quadro_id}``; componentes sem ligação a nenhum quadro ficam com ``None``.
+    """
+    adj = construir_grafo_projeto(todos_componentes, conexoes)
+    _, predecessor_node, _ = dijkstra_multi_origem(todos_componentes, quadros, adj)
+    ids_quadros = {q.id for q in quadros}
+    origem = {q.id: q.id for q in quadros}
+    for comp in todos_componentes:
+        caminho = []
+        atual = comp.id
+        while atual is not None and atual not in origem:
+            caminho.append(atual)
+            atual = predecessor_node.get(atual)
+        raiz = origem.get(atual) if atual is not None else None
+        for no in caminho:
+            origem[no] = raiz if raiz in ids_quadros else None
+    return origem
+
+
+def _origens_do_circuito(quadros: list, circ) -> list:
+    """Quadros a partir dos quais se mede o circuito: o seu quadro, se definido; senão todos."""
+    quadro_id = getattr(circ, "quadro_id", None)
+    proprio = [q for q in quadros if q.id == quadro_id]
+    return proprio or quadros
+
+
 def _carregar_ids_circuitos_str(project_id: int, db: Session) -> set:
     rows = db.query(models.Circuit.id).filter(models.Circuit.project_id == project_id).all()
     return {str(r[0]) for r in rows}
@@ -145,8 +173,11 @@ def calcular_comprimento_max_circuito(
     if ids_existentes_str is None:
         ids_existentes_str = _carregar_ids_circuitos_str(project_id, db)
 
+    # Mede-se a partir do quadro do próprio circuito: com vários quadros, o mais
+    # próximo pode não ser o que alimenta o circuito (ex.: QE vs. QP do anexo).
+    origens = _origens_do_circuito(quadros, circ)
     adj = construir_grafo_projeto(todos_componentes, conexoes, circuit_id, circ_nome, ids_existentes_str)
-    distancias, _, _ = dijkstra_multi_origem(todos_componentes, quadros, adj)
+    distancias, _, _ = dijkstra_multi_origem(todos_componentes, origens, adj)
 
     comps_do_circuito = [c for c in todos_componentes if c.circuit_id == circuit_id]
     if not comps_do_circuito:
@@ -157,7 +188,7 @@ def calcular_comprimento_max_circuito(
         d = distancias[comp.id]
         if d == float("inf"):
             min_eucl = min(
-                (math.sqrt(((comp.x or 0.0) - (q.x or 0.0)) ** 2 + ((comp.y or 0.0) - (q.y or 0.0)) ** 2) for q in quadros),
+                (math.sqrt(((comp.x or 0.0) - (q.x or 0.0)) ** 2 + ((comp.y or 0.0) - (q.y or 0.0)) ** 2) for q in origens),
                 default=15.0,
             )
             d = min_eucl
@@ -194,7 +225,9 @@ def calcular_caminho_circuito(
         ids_existentes_str = _carregar_ids_circuitos_str(project_id, db)
 
     adj = construir_grafo_projeto(todos_componentes, conexoes, circuit_id, circ_nome, ids_existentes_str)
-    _, predecessor_node, predecessor_edge = dijkstra_multi_origem(todos_componentes, quadros, adj)
+    _, predecessor_node, predecessor_edge = dijkstra_multi_origem(
+        todos_componentes, _origens_do_circuito(quadros, circ), adj
+    )
 
     comps_do_circuito = [c for c in todos_componentes if c.circuit_id == circuit_id]
     connection_ids_usados = set()

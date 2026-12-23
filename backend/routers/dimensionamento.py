@@ -17,6 +17,7 @@ from electrical.phases import (
     balancear_por_fase,
     distribuir_potencia_por_fase,
     fases_por_tipo,
+    nome_do_quadro,
     numero_fases_por_tipo,
     tensao_efetiva_por_tipo,
     tipo_fase_do_quadro,
@@ -27,6 +28,7 @@ from electrical.routing import (
     calcular_caminho_circuito,
     calcular_circuitos_agrupados,
     calcular_comprimento_max_circuito,
+    quadro_de_origem,
 )
 from routers.projects import proximo_numero_circuito
 
@@ -381,6 +383,72 @@ def dimensionar_circuito_endpoint(
     return _compute_dimensioning(circuito, db)
 
 
+def _planear_circuitos(componentes: list, divisao_de, sufixo: str = "") -> list:
+    """Planeia os circuitos de um quadro: (nome, componentes, fase sugerida), pela ordem de criação.
+
+    Iluminação separada de tomadas; tomadas secas separadas das molhadas; cargas
+    acima de ~10 A em circuito exclusivo; cada divisão num só circuito sempre que cabe.
+    """
+    lampadas = [c for c in componentes if _eh_lampada(c.tipo)]
+    tomadas = [c for c in componentes if _eh_tomada(c.tipo)]
+    exclusivas = [c for c in tomadas if (c.potencia_w or 0.0) > LIMIAR_CARGA_EXCLUSIVA_W]
+    por_area = {"seca": [], "molhada": []}
+    for comp in tomadas:
+        if comp in exclusivas:
+            continue
+        por_area[_area_da_divisao(divisao_de(comp))].append(comp)
+
+    planos = []
+    grupos_luz = _distribuir_por_divisao(lampadas, LIMIAR_CARGA_EXCLUSIVA_W, divisao_de)
+    for i, grupo in enumerate(grupos_luz, start=1):
+        nome = f"[Auto] Iluminação {i}" if len(grupos_luz) > 1 else "[Auto] Iluminação"
+        planos.append((nome + sufixo, grupo, "monofasico"))
+
+    for area, lista in por_area.items():
+        if not lista:
+            continue
+        rotulo_area = "Área Seca" if area == "seca" else "Área Molhada"
+        grupos = _distribuir_por_divisao(lista, LIMIAR_CARGA_EXCLUSIVA_W, divisao_de)
+        for i, grupo in enumerate(grupos, start=1):
+            nome = f"[Auto] TUG {rotulo_area} {i}" if len(grupos) > 1 else f"[Auto] TUG {rotulo_area}"
+            planos.append((nome + sufixo, grupo, "monofasico"))
+
+    for comp in exclusivas:
+        fase_sugerida = "bifasico" if (comp.potencia_w or 0.0) > LIMIAR_BIFASICO_SUGERIDO_W else "monofasico"
+        rotulo_comp = comp.rotulo or f"Componente {comp.id}"
+        planos.append((f"[Auto] TUE — {rotulo_comp}{sufixo}", [comp], fase_sugerida))
+    return planos
+
+
+def _fases_dos_planos(planos: list, quadro, db: Session, project_id: int) -> dict:
+    """Fases de cada plano no quadro: os mais carregados primeiro na fase mais livre,
+    contando com a carga dos circuitos que o quadro já tem."""
+    fases_quadro = list(FASES_REDE[:numero_fases_por_tipo(tipo_fase_do_quadro(quadro))])
+    carga = {fase: 0.0 for fase in fases_quadro}
+    existentes = db.query(models.Circuit).filter(
+        models.Circuit.project_id == project_id,
+        models.Circuit.quadro_id == quadro.id,
+    ).all()
+    if existentes:
+        potencia_por_circuito = {}
+        for comp in db.query(models.Component).filter(
+            models.Component.circuit_id.in_([c.id for c in existentes])
+        ).all():
+            potencia_por_circuito[comp.circuit_id] = potencia_por_circuito.get(comp.circuit_id, 0.0) + (comp.potencia_w or 0.0)
+        for circ in existentes:
+            for fase, valor in distribuir_potencia_por_fase(potencia_por_circuito.get(circ.id, 0.0), circ).items():
+                if fase in carga:
+                    carga[fase] += valor
+    resultado = {}
+    for indice in sorted(range(len(planos)), key=lambda i: -_potencia(planos[i][1])):
+        fase, fases = _escolher_fases(planos[indice][2], fases_quadro, carga)
+        potencia = _potencia(planos[indice][1])
+        for f in fases:
+            carga[f] += potencia / len(fases)
+        resultado[indice] = (fase, fases)
+    return resultado
+
+
 @router.post("/projects/{project_id}/dividir-circuitos-automatico")
 def dividir_circuitos_automatico(project_id: int, db: Session = Depends(get_db)):
     """
@@ -447,88 +515,58 @@ def dividir_circuitos_automatico(project_id: int, db: Session = Depends(get_db))
 
     lampadas = [c for c in componentes if _eh_lampada(c.tipo)]
     tomadas = [c for c in componentes if _eh_tomada(c.tipo)]
-
     tomadas_exclusivas = [c for c in tomadas if (c.potencia_w or 0.0) > LIMIAR_CARGA_EXCLUSIVA_W]
-    tomadas_gerais = [c for c in tomadas if (c.potencia_w or 0.0) <= LIMIAR_CARGA_EXCLUSIVA_W]
+    areas = [_area_da_divisao(divisao_de(c)) for c in tomadas if c not in tomadas_exclusivas]
 
-    tomadas_por_area = {"seca": [], "molhada": []}
-    for comp in tomadas_gerais:
-        nome_divisao = divisao_de(comp)
-        area = _area_da_divisao(nome_divisao) if nome_divisao else "seca"
-        tomadas_por_area[area].append(comp)
-
-    # 1. Planear os circuitos (nome, componentes, fase sugerida) pela ordem de criação.
-    #    Cada divisão fica num só circuito sempre que cabe no teto de potência.
-    planos = []
-    grupos_luz = _distribuir_por_divisao(lampadas, LIMIAR_CARGA_EXCLUSIVA_W, divisao_de)
-    for i, grupo in enumerate(grupos_luz, start=1):
-        nome = f"[Auto] Iluminação {i}" if len(grupos_luz) > 1 else "[Auto] Iluminação"
-        planos.append((nome, grupo, "monofasico"))
-
-    for area, lista in tomadas_por_area.items():
-        if not lista:
-            continue
-        rotulo_area = "Área Seca" if area == "seca" else "Área Molhada"
-        grupos = _distribuir_por_divisao(lista, LIMIAR_CARGA_EXCLUSIVA_W, divisao_de)
-        for i, grupo in enumerate(grupos, start=1):
-            nome = f"[Auto] TUG {rotulo_area} {i}" if len(grupos) > 1 else f"[Auto] TUG {rotulo_area}"
-            planos.append((nome, grupo, "monofasico"))
-
-    for comp in tomadas_exclusivas:
-        potencia = comp.potencia_w or 0.0
-        fase_sugerida = "bifasico" if potencia > LIMIAR_BIFASICO_SUGERIDO_W else "monofasico"
-        rotulo_comp = comp.rotulo or f"Componente {comp.id}"
-        planos.append((f"[Auto] TUE — {rotulo_comp}", [comp], fase_sugerida))
-
-    # 2. Associar ao quadro principal e distribuir pelas fases que ele tem,
-    #    começando pelos circuitos mais carregados (equilíbrio guloso).
+    # 1. Quadro que alimenta cada componente: a origem do caminho mais curto pela
+    #    rede de condutos (ex.: o anexo pelo QP). Sem ligação → quadro principal.
     quadros = db.query(models.Component).filter(
         models.Component.project_id == project_id,
         models.Component.tipo.in_(("quadro", "quadro_parcial")),
     ).all()
-    quadro = _quadro_principal(quadros)
-    fases_por_plano = {}
+    principal = _quadro_principal(quadros)
     aviso_quadro = None
-    if quadro is not None:
-        fases_quadro = list(FASES_REDE[:numero_fases_por_tipo(tipo_fase_do_quadro(quadro))])
-        carga = {fase: 0.0 for fase in fases_quadro}
-        existentes = db.query(models.Circuit).filter(
-            models.Circuit.project_id == project_id,
-            models.Circuit.quadro_id == quadro.id,
-        ).all()
-        if existentes:
-            potencia_por_circuito = {}
-            for comp in db.query(models.Component).filter(
-                models.Component.circuit_id.in_([c.id for c in existentes])
-            ).all():
-                potencia_por_circuito[comp.circuit_id] = potencia_por_circuito.get(comp.circuit_id, 0.0) + (comp.potencia_w or 0.0)
-            for circ in existentes:
-                for fase, valor in distribuir_potencia_por_fase(potencia_por_circuito.get(circ.id, 0.0), circ).items():
-                    if fase in carga:
-                        carga[fase] += valor
-        for indice in sorted(range(len(planos)), key=lambda i: -_potencia(planos[i][1])):
-            fase, fases = _escolher_fases(planos[indice][2], fases_quadro, carga)
-            potencia = _potencia(planos[indice][1])
-            for f in fases:
-                carga[f] += potencia / len(fases)
-            fases_por_plano[indice] = (fase, fases)
-    else:
+    if principal is None:
         aviso_quadro = (
             "O projeto ainda não tem quadro: os circuitos ficaram sem quadro atribuído. "
             "Coloque um quadro na planta e associe-os no painel de circuitos."
         )
+    origem = {}
+    if len(quadros) > 1:
+        todos = db.query(models.Component).filter(models.Component.project_id == project_id).all()
+        conexoes = db.query(models.Connection).filter(models.Connection.project_id == project_id).all()
+        origem = quadro_de_origem(todos, quadros, conexoes)
+    quadro_por_id = {q.id: q for q in quadros}
+    por_quadro = {}
+    for comp in componentes:
+        quadro = quadro_por_id.get(origem.get(comp.id)) or principal
+        por_quadro.setdefault(quadro.id if quadro is not None else None, []).append(comp)
+    varios_quadros = len([k for k in por_quadro if k is not None]) > 1
+
+    # 2. Planear e distribuir pelas fases quadro a quadro (o principal primeiro).
+    ordem = [principal] + [q for q in quadros if q is not principal] if principal is not None else [None]
+    planos = []  # (nome, componentes, fase, fases, quadro)
+    for quadro in ordem:
+        comps_quadro = por_quadro.get(quadro.id if quadro is not None else None, [])
+        if not comps_quadro:
+            continue
+        sufixo = f" — {nome_do_quadro(quadro)}" if varios_quadros else ""
+        planos_quadro = _planear_circuitos(comps_quadro, divisao_de, sufixo)
+        fases = _fases_dos_planos(planos_quadro, quadro, db, project_id) if quadro is not None else {}
+        for indice, (nome, grupo, fase_sugerida) in enumerate(planos_quadro):
+            fase, lista_fases = fases.get(indice, (fase_sugerida, None))
+            planos.append((nome, grupo, fase, lista_fases, quadro))
 
     # 3. Criar os circuitos, numerados a seguir aos já existentes.
     circuitos_criados = []
     numero = proximo_numero_circuito(db, project_id)
-    for indice, (nome, grupo, fase_sugerida) in enumerate(planos):
-        fase, fases = fases_por_plano.get(indice, (fase_sugerida, None))
+    for nome, grupo, fase, lista_fases, quadro in planos:
         circuito = models.Circuit(
             project_id=project_id,
             nome=nome,
             numero=numero,
             fase=fase,
-            fases=fases,
+            fases=lista_fases,
             quadro_id=quadro.id if quadro is not None else None,
         )
         db.add(circuito)
@@ -547,11 +585,11 @@ def dividir_circuitos_automatico(project_id: int, db: Session = Depends(get_db))
             {"id": c.id, "nome": c.nome, "numero": c.numero, "fase": c.fase, "fases": c.fases, "quadro_id": c.quadro_id}
             for c in circuitos_criados
         ],
-        "quadro_id": quadro.id if quadro is not None else None,
+        "quadro_id": principal.id if principal is not None else None,
         "resumo": {
             "iluminacao": len(lampadas),
-            "tug_seca": len(tomadas_por_area["seca"]),
-            "tug_molhada": len(tomadas_por_area["molhada"]),
+            "tug_seca": areas.count("seca"),
+            "tug_molhada": areas.count("molhada"),
             "tue_exclusivas": len(tomadas_exclusivas),
         },
         "aviso_potencia": aviso_potencia,

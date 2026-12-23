@@ -160,3 +160,84 @@ def test_unifilar_monofasico_numera_e_dps_bipolar(tmp_path):
     assert any(t.startswith("CIRC 1 - Luz") for t in spy.textos)
     assert any(t.startswith("CIRC 2 - Tomadas") for t in spy.textos)
     assert "1P+N" in spy.textos and "4x11" not in spy.textos
+
+
+# ─── Vários quadros: divisão por quadro, comprimentos, alimentação do QP ─────
+
+def _ligar(client, pid, a, b, localizacao="teto_parede"):
+    client.post(f"/api/projects/{pid}/connections", json={"origem_id": a["id"], "destino_id": b["id"], "localizacao": localizacao})
+
+
+def _projeto_com_anexo(client):
+    """QE (trifásico) na casa e QP monofásico no anexo, a 20 m, ligado ao QE."""
+    pid = client.post("/api/projects", json={"nome": "Casa + anexo"}).json()["id"]
+    qe = _quadro(client, pid, "trifasico")
+    rotulo_qp = json.dumps({"nome": "QP Anexo", "tipo_fase": "monofasico", "quadro_pai_id": qe["id"]})
+    qp = client.post(f"/api/projects/{pid}/components", json={"tipo": "quadro_parcial", "x": 20, "y": 0, "rotulo": rotulo_qp}).json()
+    _ligar(client, pid, qe, qp, "subterraneo")
+    casa = [_componente(client, pid, "lampada_simples", 2, 1, 60), _componente(client, pid, "tomada_baixa", 3, 0, 150)]
+    anexo = [_componente(client, pid, "lampada_simples", 22, 1, 60), _componente(client, pid, "tomada_baixa", 23, 0, 2500, rotulo="Máq. roupa")]
+    _ligar(client, pid, qe, casa[0]); _ligar(client, pid, casa[0], casa[1])
+    _ligar(client, pid, qp, anexo[0]); _ligar(client, pid, anexo[0], anexo[1])
+    return pid, qe, qp, casa, anexo
+
+
+def test_divisao_atribui_cada_ponto_ao_quadro_que_o_alimenta(client):
+    pid, qe, qp, casa, anexo = _projeto_com_anexo(client)
+    client.post(f"/api/projects/{pid}/dividir-circuitos-automatico")
+    circuitos = {c["id"]: c for c in client.get(f"/api/projects/{pid}/circuits").json()}
+    comps = {c["id"]: c for c in client.get(f"/api/projects/{pid}/components").json()}
+    for comp in casa:
+        assert circuitos[comps[comp["id"]]["circuit_id"]]["quadro_id"] == qe["id"]
+    for comp in anexo:
+        circ = circuitos[comps[comp["id"]]["circuit_id"]]
+        assert circ["quadro_id"] == qp["id"]
+        assert circ["fases"] == ["L1"], "o QP é monofásico"
+        assert circ["nome"].endswith("— QP Anexo")
+
+
+def test_comprimento_e_medido_a_partir_do_quadro_do_circuito(client):
+    pid, qe, qp, casa, anexo = _projeto_com_anexo(client)
+    # Circuito do QE que alimenta um ponto do anexo (passa pelo conduto até ao QP).
+    c = client.post(f"/api/projects/{pid}/circuits", json={"nome": "Anexo pelo QE", "quadro_id": qe["id"], "fase": "monofasico", "fases": ["L1"]}).json()
+    client.patch(f"/api/components/{anexo[0]['id']}", json={"circuit_id": c["id"]})
+    comprimento = client.post(f"/api/circuits/{c['id']}/dimensionamento").json()["dimensionamento"]["comprimento_m"]
+    assert comprimento > 20, f"medido a partir do QP em vez do QE ({comprimento} m)"
+
+
+def test_unifilar_desenha_alimentacao_do_quadro_parcial(tmp_path):
+    w, h = landscape(A4)
+    quadros = [
+        {"id": 1, "tipo": "quadro", "rotulo": json.dumps({"nome": "QE", "tipo_fase": "trifasico"})},
+        {"id": 2, "tipo": "quadro_parcial", "rotulo": json.dumps({"nome": "QP Anexo", "tipo_fase": "monofasico", "quadro_pai_id": 1})},
+    ]
+    circs = [
+        {"id": 1, "numero": 1, "nome": "Luz", "fase": "monofasico", "fases": ["L1"], "quadro_id": 1},
+        {"id": 2, "numero": 2, "nome": "Máq. roupa", "fase": "monofasico", "fases": ["L1"], "quadro_id": 2},
+    ]
+    resultados = {2: {"potencia_total_w": 2300, "disjuntor_recomendado_a": 16, "cabo_recomendado_mm2": 2.5}}
+    real = PdfCanvas(str(tmp_path / "qp.pdf"), pagesize=(w, h))
+    spy = _PdfCanvasSpy(real)
+    desenhar_diagrama_unifilar(spy, w, h, circs, resultados, quadros=quadros)
+    real.save()
+    assert "ALIM. QP Anexo" in spy.textos
+    assert "1#6(6)mm²" in spy.textos, "ramal monofásico com a secção mínima de alimentação"
+    assert set(resultados) == {2}, "o dicionário de resultados de quem chama não é alterado"
+
+
+def test_escala_de_ajuste_usa_formato_1_para_n():
+    from pdf_exporter import PONTOS_POR_METRO_1_1, _escala_auto
+    denominador, texto = _escala_auto(10.0)
+    assert denominador is None
+    assert texto == f"ajuste (1:{PONTOS_POR_METRO_1_1 / 10.0:.0f})"
+
+
+def test_planta_enquadra_zona_do_projeto():
+    from pdf_exporter import MARGEM_ZONA_PROJETO_M, _bounds
+    geometria = {"linhas": [{"x1": -100, "y1": -100, "x2": 100, "y2": 100}]}
+    componentes = [{"x": 0, "y": 0}, {"x": 10, "y": 5}]
+    assert _bounds(geometria, componentes, []) == (-100, -100, 100, 100)
+    m = MARGEM_ZONA_PROJETO_M
+    assert _bounds(geometria, componentes, [], enquadrar=True) == (-m, -m, 10 + m, 5 + m)
+    # Sem componentes nem divisões, mantém a planta inteira.
+    assert _bounds(geometria, [], [], enquadrar=True) == (-100, -100, 100, 100)
