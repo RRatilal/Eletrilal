@@ -5,7 +5,7 @@ import { useEffect, useRef, useCallback, useState } from "react";
  * com debounce. Mostra indicador visual de "guardado" / "a guardar...".
  *
  * Uso:
- *   const { estado, aGuardar } = useAutosave(projectId, dados);
+ *   const { estado, carregar, limpar, guardarAgora } = useAutosave(projectId, dados);
  */
 export function useAutosave(projectId, dados, delayMs = 2000) {
   const [estado, setEstado] = useState("guardado"); // "guardado" | "pendente" | "a-guardar"
@@ -63,11 +63,29 @@ export function useAutosave(projectId, dados, delayMs = 2000) {
     return null;
   }, [CHAVE]);
 
+  /** Grava já (sem esperar pelo debounce) — botão "Guardar" da barra superior. */
+  const guardarAgora = useCallback(() => {
+    if (!projectId || !dadosRef.current) return false;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    try {
+      const dadosLeves = { ...dadosRef.current };
+      delete dadosLeves.geometria;
+      const dadosStr = JSON.stringify(dadosLeves);
+      localStorage.setItem(CHAVE, dadosStr);
+      ultimoRef.current = dadosStr;
+      setEstado("guardado");
+      return true;
+    } catch {
+      setEstado("guardado");
+      return false;
+    }
+  }, [projectId, CHAVE]);
+
   /** Limpa o autosave para este projeto. */
   const limpar = useCallback(() => {
     localStorage.removeItem(CHAVE);
     ultimoRef.current = null;
   }, [CHAVE]);
 
-  return { estado, carregar, limpar };
+  return { estado, carregar, limpar, guardarAgora };
 }

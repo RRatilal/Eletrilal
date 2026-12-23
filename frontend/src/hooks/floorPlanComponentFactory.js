@@ -196,6 +196,12 @@ export function obterFormasDoSimbolo(tipo, cor) {
     shapes.push(new fabric.Path("M -2 -5 L -5 1 L 0 1 L 2 5 L 5 -1 L 0 -1 Z", { fill: qCor, stroke: "transparent", originX: "center", originY: "center" }));
   }
 
+  // ─── CONTADOR (entrada de energia) ─────────────────────
+  else if (tipo === "contador") {
+    shapes.push(new fabric.Rect({ width: 26, height: 18, fill: "rgba(0,0,0,0.001)", stroke: cor, strokeWidth: 2, originX: "center", originY: "center" }));
+    shapes.push(new fabric.Text("kWh", { fontSize: 9, fontWeight: "bold", fill: cor, originX: "center", originY: "center" }));
+  }
+
   // ─── FALLBACK ────────────────────────────────────────
   else {
     shapes.push(new fabric.Circle({ radius: 10, fill: "transparent", stroke: cor, strokeWidth: 2, originX: "center", originY: "center" }));

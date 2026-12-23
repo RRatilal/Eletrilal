@@ -46,6 +46,7 @@ const LABELS_TIPO = {
   interruptor_pulsador: "Pulsador de Campainha",
   quadro: "Quadro Geral (QGBT)",
   quadro_parcial: "Quadro Parcial (QP)",
+  contador: "Contador de energia",
 };
 
 function getCategory(tipo) {

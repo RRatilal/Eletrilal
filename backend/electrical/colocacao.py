@@ -436,3 +436,136 @@ def gerar_componentes(divisoes: list, portas: list, existentes: list) -> dict:
 
     ignoradas = [{"divisao": n, "motivo": "já tem luzes ou tomadas"} for n, _ in validas if n in ja_preenchidas]
     return {"componentes": novos, "resumo": resumo, "ignoradas": ignoradas}
+
+
+# ─── Quadro automático ──────────────────────────────────────────────────────
+# Preferência de divisões para o quadro geral: um sítio de passagem e acessível
+# (nunca em casas de banho), o mais perto possível do centro de cargas.
+PREFERENCIA_DIVISAO_QUADRO = ["corredor", "arrumos", "sala", "compartimento", "quarto", "cozinha", "lavandaria"]
+POTENCIA_MAX_MONOFASICA_W = 13800.0  # habitações: monofásicas até 13,8 kVA (guia Voltimum, p. 11)
+
+
+def centro_de_cargas(cargas: list, divisoes: list):
+    """(x, y) médio das cargas pesado pela potência (mínimo 1 W cada); sem cargas,
+    o centro das divisões interiores pesado pela área. ``cargas`` = [(x, y, potência)]."""
+    if cargas:
+        pesos = [max(p or 0.0, 1.0) for _, _, p in cargas]
+        total = sum(pesos)
+        return (sum(x * w for (x, _, _), w in zip(cargas, pesos)) / total,
+                sum(y * w for (_, y, _), w in zip(cargas, pesos)) / total)
+    interiores = [(n, _poligono_principal(g)) for n, g in divisoes if eh_interior(n)]
+    interiores = [(n, p) for n, p in interiores if p is not None and p.area > 0]
+    if not interiores:
+        return None
+    total = sum(p.area for _, p in interiores)
+    return (sum(p.centroid.x * p.area for _, p in interiores) / total,
+            sum(p.centroid.y * p.area for _, p in interiores) / total)
+
+
+def _ponto_de_parede_mais_proximo(poligono: Polygon, alvo: tuple, proibido):
+    """(x, y, rotação, distância) junto à parede da divisão, livre de cantos e vãos, mais perto do alvo."""
+    anel = LineString(poligono.exterior.coords)
+    total = anel.length
+    if total <= 0:
+        return None
+    cantos = _vertices_de_canto(poligono, anel)
+    ponto_alvo = Point(alvo)
+
+    def distancia(a, b):
+        d = abs(a - b) % total
+        return min(d, total - d)
+
+    melhor, s = None, 0.0
+    while s < total:
+        if all(distancia(s, c) >= CANTO_LIVRE_M for c in cantos):
+            p = anel.interpolate(s)
+            if proibido is None or not proibido.intersects(p):
+                d = p.distance(ponto_alvo)
+                if melhor is None or d < melhor[0]:
+                    melhor = (d, s)
+        s += 0.05
+    if melhor is None:
+        return None
+    posicao = _ponto_junto_a_parede(poligono, anel, melhor[1])
+    return None if posicao is None else (*posicao, melhor[0])
+
+
+def posicao_quadro(divisoes: list, cargas: list, portas: list):
+    """(x, y, rotação, divisão) para o quadro geral, ou None.
+
+    Junto à parede de uma divisão de passagem (hall, corredor, entrada) e, se não
+    houver, da primeira divisão interior pela ordem de ``PREFERENCIA_DIVISAO_QUADRO``,
+    no ponto mais perto do centro de cargas, fora dos cantos e dos vãos das portas.
+    """
+    centro = centro_de_cargas(cargas, divisoes)
+    if centro is None:
+        return None
+    proibido = _zona_das_portas(portas)
+    for tipo in PREFERENCIA_DIVISAO_QUADRO:
+        opcoes = []
+        for nome, geometria in divisoes:
+            poligono = _poligono_principal(geometria)
+            if poligono is None or not eh_interior(nome) or tipo_de_divisao(nome) != tipo:
+                continue
+            posicao = _ponto_de_parede_mais_proximo(poligono, centro, proibido)
+            if posicao is not None:
+                opcoes.append((posicao[3], posicao[:3], nome))
+        if opcoes:
+            _, (x, y, rotacao), nome = min(opcoes, key=lambda o: o[0])
+            return x, y, rotacao, nome
+    return None
+
+
+# ─── Eletrodutos automáticos ────────────────────────────────────────────────
+PENALIDADE_ENTRE_DIVISOES = 1.4  # prefere ligar primeiro dentro da mesma divisão
+
+
+def tracar_eletrodutos(quadros: list, componentes: list, conexoes: list, quadro_de: dict, divisoes: list) -> list:
+    """Pares (origem_id, destino_id) de eletrodutos novos que ligam cada componente ao seu quadro.
+
+    Árvore de custo mínimo (Prim) a partir de cada quadro, sobre os componentes
+    desse quadro. O custo é a distância em linha reta, agravada quando o troço
+    passa de uma divisão para outra, para os pontos de cada divisão ficarem
+    ligados entre si e a divisão ligada ao resto por um só troço. Os eletrodutos
+    que já existem contam: o que já está ligado ao quadro não volta a ser ligado.
+
+    ``quadros`` e ``componentes`` = objetos com id, x, y; ``conexoes`` = objetos com
+    origem_id e destino_id; ``quadro_de`` = {id do componente: id do quadro}.
+    """
+    pos = {c.id: (c.x or 0.0, c.y or 0.0) for c in list(quadros) + list(componentes)}
+    divisao = {cid: divisao_em(divisoes, x, y) for cid, (x, y) in pos.items()}
+    vizinhos = {cid: set() for cid in pos}
+    for con in conexoes:
+        if con.origem_id in vizinhos and con.destino_id in vizinhos:
+            vizinhos[con.origem_id].add(con.destino_id)
+            vizinhos[con.destino_id].add(con.origem_id)
+
+    def custo(a, b):
+        d = math.dist(pos[a], pos[b])
+        mesma = divisao[a] is not None and divisao[a] == divisao[b]
+        return d if mesma else d * PENALIDADE_ENTRE_DIVISOES
+
+    ids_quadros = {q.id for q in quadros}
+    novos = []
+    for quadro in quadros:
+        # O que já chega a este quadro pelos eletrodutos existentes (sem passar por outro quadro)
+        arvore, pilha = {quadro.id}, [quadro.id]
+        while pilha:
+            for v in vizinhos[pilha.pop()]:
+                if v not in arvore and v not in ids_quadros:
+                    arvore.add(v)
+                    pilha.append(v)
+        pendentes = {c.id for c in componentes if quadro_de.get(c.id) == quadro.id and c.id not in arvore}
+        # Prim: melhor ligação de cada pendente à árvore
+        melhor = {p: min(((custo(p, t), t) for t in arvore), default=(math.inf, None)) for p in pendentes}
+        while pendentes:
+            p = min(pendentes, key=lambda k: melhor[k][0])
+            _, t = melhor[p]
+            novos.append((t, p))
+            pendentes.discard(p)
+            arvore.add(p)
+            for q in pendentes:
+                c = custo(q, p)
+                if c < melhor[q][0]:
+                    melhor[q] = (c, p)
+    return novos

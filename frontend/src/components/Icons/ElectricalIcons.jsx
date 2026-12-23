@@ -560,6 +560,20 @@ export function IconQuadroParcial() {
 }
 
 
+/**
+ * Contador de energia (entrada da instalação)
+ */
+export function IconContador() {
+  return (
+    <SvgIcon>
+      <rect x="15" y="25" width="70" height="50" rx="5" />
+      <path d="M30 58 A20 20 0 0 1 70 58" />
+      <line x1="50" y1="58" x2="61" y2="42" />
+    </SvgIcon>
+  );
+}
+
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Mapa de ícones por tipo de componente
 // ═══════════════════════════════════════════════════════════════════════════
@@ -614,6 +628,7 @@ export const ICON_MAP = {
   // Quadro
   quadro: IconQuadro,
   quadro_parcial: IconQuadroParcial,
+  contador: IconContador,
 };
 
 /**

@@ -21,22 +21,9 @@ export default function PainelPlanta({
   confirmarCalibracao,
   desativarFerramenta,
   escalaAtual,
-  onImportarDivisoesDxf,
-  onInterruptoresDasPortas,
 }) {
   // Controles de expansão (acordeão)
   const [expandido, setExpandido] = useState(null);
-  // Ação "a partir do DXF" em curso: null | "divisoes" | "interruptores"
-  const [ocupado, setOcupado] = useState(null);
-
-  async function executar(acao, funcao) {
-    setOcupado(acao);
-    try {
-      await funcao();
-    } finally {
-      setOcupado(null);
-    }
-  }
 
   function toggleExpand(tool) {
     setExpandido((prev) => (prev === tool ? null : tool));
@@ -228,42 +215,6 @@ export default function PainelPlanta({
           )}
         </div>
       </div>
-
-      {/* A partir do DXF: divisões (zonas com nome) e interruptores junto às portas */}
-      {(onImportarDivisoesDxf || onInterruptoresDasPortas) && !activeTool && (
-        <div className="planta-importar-divisoes">
-          {onImportarDivisoesDxf && (
-            <>
-              <p className="painel-planta-desc">
-                Cria as divisões a partir dos contornos com nome que o DXF já traz.
-              </p>
-              <button
-                className="btn-confirm-tool btn-crop"
-                disabled={ocupado !== null}
-                onClick={() => executar("divisoes", onImportarDivisoesDxf)}
-              >
-                {ocupado === "divisoes" ? "A importar…" : "Importar divisões do DXF"}
-              </button>
-            </>
-          )}
-          {onInterruptoresDasPortas && (
-            <>
-              <p className="painel-planta-desc">
-                Põe um interruptor junto a cada porta do DXF, do lado do fecho e
-                dentro da divisão para onde a porta abre. Importe as divisões
-                primeiro para os interruptores ficarem na divisão certa.
-              </p>
-              <button
-                className="btn-confirm-tool btn-crop"
-                disabled={ocupado !== null}
-                onClick={() => executar("interruptores", onInterruptoresDasPortas)}
-              >
-                {ocupado === "interruptores" ? "A colocar…" : "Interruptores junto às portas"}
-              </button>
-            </>
-          )}
-        </div>
-      )}
 
       {/* Opção "Fechar" quando nada está ativo */}
       {!activeTool && (

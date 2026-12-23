@@ -51,6 +51,18 @@ def obter_projeto(project_id: int, db: Session = Depends(get_db)):
     return projeto
 
 
+@router.patch("/projects/{project_id}", response_model=schemas.ProjectOut)
+def atualizar_projeto(project_id: int, payload: schemas.ProjectUpdate, db: Session = Depends(get_db)):
+    """Muda o nome do projeto (editável na barra superior do editor)."""
+    projeto = db.query(models.Project).filter(models.Project.id == project_id).first()
+    if not projeto:
+        raise HTTPException(status_code=404, detail="Projeto não encontrado.")
+    projeto.nome = payload.nome
+    db.commit()
+    db.refresh(projeto)
+    return projeto
+
+
 @router.get("/projects/{project_id}/geometry")
 def obter_geometria(project_id: int, db: Session = Depends(get_db)):
     """

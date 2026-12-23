@@ -10,13 +10,22 @@ import {
   IconInterruptorSimples, IconInterruptorDuplo, IconInterruptorTriplo,
   IconInterruptorIntermediario, IconInterruptorParalelo,
   IconInterruptorDimmer, IconInterruptorPulsador,
-  IconQuadro, IconQuadroParcial,
+  IconQuadro, IconQuadroParcial, IconContador,
 } from "../Icons/ElectricalIcons";
 import {
   IconDivisao,
   IconModoCabo,
   IconFitaLed,
   IconSetaBaixo,
+  IconDivisoesDxf,
+  IconColocarComponentes,
+  IconInterruptoresPortas,
+  IconDividirCircuitos,
+  IconDimensionar,
+  IconQuadroCentro,
+  IconEletrodutos,
+  IconCota,
+  IconTexto,
 } from "./ToolbarIcons";
 import "./ComponentToolbar.css";
 
@@ -87,12 +96,69 @@ const CATEGORIAS = [
   }
 ];
 
+const CATEGORIA = Object.fromEntries(CATEGORIAS.map((c) => [c.id, c]));
+
+// Ações automáticas (selo "A"): chave do estado "em curso" e função em useAcoesAutomaticas.
+const AUTO = {
+  divisoes: {
+    funcao: "importarDivisoes", Icone: IconDivisoesDxf,
+    dica: "Importar divisões do DXF", emCurso: "A importar divisões...",
+  },
+  componentes: {
+    funcao: "colocarComponentes", Icone: IconColocarComponentes,
+    dica: "Colocar componentes nas divisões", emCurso: "A colocar componentes...",
+  },
+  portas: {
+    funcao: "interruptoresNasPortas", Icone: IconInterruptoresPortas,
+    dica: "Interruptores junto às portas (DXF)", emCurso: "A colocar interruptores...",
+  },
+  quadro: {
+    funcao: "quadroAutomatico", Icone: IconQuadroCentro,
+    dica: "Quadro geral no centro de cargas", emCurso: "A colocar o quadro...",
+  },
+  circuitos: {
+    funcao: "dividirCircuitos", Icone: IconDividirCircuitos,
+    dica: "Dividir circuitos automaticamente", emCurso: "A dividir circuitos...",
+  },
+  dimensionar: {
+    funcao: "dimensionarTodos", Icone: IconDimensionar,
+    dica: "Dimensionar todos os circuitos", emCurso: "A dimensionar...",
+  },
+  eletrodutos: {
+    funcao: "eletrodutosAutomaticos", Icone: IconEletrodutos,
+    dica: "Eletrodutos até ao quadro", emCurso: "A traçar eletrodutos...",
+  },
+};
+
+/** Botão de uma ação automática, com o selo "A". */
+function BotaoAuto({ chave, acoes }) {
+  const { funcao, Icone, dica, emCurso } = AUTO[chave];
+  const ativa = acoes?.emCurso === chave;
+  return (
+    <button
+      type="button"
+      className={`tbtn ctb-btn ctb-auto ${ativa ? "active" : ""}`}
+      disabled={!acoes || (acoes.emCurso !== null && !ativa)}
+      onClick={ativa ? undefined : acoes?.[funcao]}
+      aria-busy={ativa}
+      aria-label={dica}
+      data-tip={ativa ? emCurso : dica}
+    >
+      <Icone />
+      <span className="selo-auto" aria-hidden="true">A</span>
+    </button>
+  );
+}
+
 export default function ComponentToolbar({
   onCriarRoom,
   modoCabo,
   onToggleModoCabo,
   modoFitaLed,
   onToggleModoFitaLed,
+  acoesAutomaticas,
+  modoAnotacao = null,
+  onToggleModoAnotacao,
 }) {
   const [dropdownAberto, setDropdownAberto] = useState(null); // id de categoria ou "divisao"
   const [roomNome, setRoomNome] = useState("");
@@ -132,10 +198,54 @@ export default function ComponentToolbar({
     setDropdownAberto(dropdownAberto === id ? null : id);
   }
 
+  function renderCategoria(id) {
+    const cat = CATEGORIA[id];
+    return (
+      <div key={cat.id} className="toolbar-item-wrapper">
+        <button
+          type="button"
+          className={`tbtn ctb-btn ctb-cat ${dropdownAberto === cat.id ? "active" : ""}`}
+          onClick={() => toggleDropdown(cat.id)}
+          aria-expanded={dropdownAberto === cat.id}
+          aria-haspopup="true"
+          aria-label={cat.label}
+          data-tip={dropdownAberto === cat.id ? `Fechar ${cat.label}` : cat.label}
+        >
+          <IconRenderer IconComponent={cat.icon} size={18} />
+          <IconSetaBaixo size={9} />
+        </button>
+
+        {dropdownAberto === cat.id && (
+          <div className="toolbar-dropdown-menu components-grid-dropdown">
+            <div className="dropdown-hint">Arraste os símbolos para a planta:</div>
+            <div className="dropdown-grid">
+              {cat.items.map((item) => (
+                <div
+                  key={item.tipo}
+                  className="dropdown-component-item"
+                  draggable
+                  onDragStart={(e) => handleDragStart(e, item.tipo)}
+                  title={`Arraste ${item.label} para a planta`}
+                >
+                  <div className={`dropdown-component-icon type-${cat.id}`}>
+                    <IconRenderer IconComponent={item.icon} size={32} />
+                  </div>
+                  <span className="dropdown-component-label">{item.label}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Ordem do fluxo: planta → pontos (cada grupo com o seu automático) →
+  // quadros e circuitos → condutos.
   return (
     <div className="component-toolbar" ref={toolbarRef}>
-      {/* ─── Desenho ─────────────────────────────────────────────── */}
-      <div className="ctb-group">
+      {/* ─── Planta ──────────────────────────────────────────────── */}
+      <div className="ctb-group" role="group" aria-label="Planta">
         <div className="toolbar-item-wrapper">
           <button
             type="button"
@@ -187,17 +297,37 @@ export default function ComponentToolbar({
           )}
         </div>
 
+        <BotaoAuto chave="divisoes" acoes={acoesAutomaticas} />
         <button
           type="button"
-          className={`tbtn ctb-btn ${modoCabo ? "active" : ""}`}
-          onClick={onToggleModoCabo}
-          aria-pressed={!!modoCabo}
-          data-tip={modoCabo ? "Sair do modo cabo (Esc)" : "Modo cabo"}
-          aria-label={modoCabo ? "Sair do modo cabo" : "Desenhar cabo entre componentes"}
+          className={`tbtn ctb-btn ${modoAnotacao === "cota" ? "active" : ""}`}
+          onClick={() => onToggleModoAnotacao?.("cota")}
+          disabled={!onToggleModoAnotacao}
+          aria-pressed={modoAnotacao === "cota"}
+          aria-label="Cota"
+          data-tip={modoAnotacao === "cota" ? "Sair das cotas (Esc)" : "Cota — clique em dois pontos (Shift alinha)"}
         >
-          <IconModoCabo size={19} />
+          <IconCota />
         </button>
+        <button
+          type="button"
+          className={`tbtn ctb-btn ${modoAnotacao === "texto" ? "active" : ""}`}
+          onClick={() => onToggleModoAnotacao?.("texto")}
+          disabled={!onToggleModoAnotacao}
+          aria-pressed={modoAnotacao === "texto"}
+          aria-label="Texto"
+          data-tip={modoAnotacao === "texto" ? "Cancelar texto (Esc)" : "Texto — clique onde escrever"}
+        >
+          <IconTexto />
+        </button>
+      </div>
 
+      <div className="tbar-divider" />
+
+      {/* ─── Pontos de utilização ────────────────────────────────── */}
+      <div className="ctb-group" role="group" aria-label="Pontos de utilização">
+        <BotaoAuto chave="componentes" acoes={acoesAutomaticas} />
+        {renderCategoria("lampadas")}
         <button
           type="button"
           className={`tbtn ctb-btn ${modoFitaLed ? "active" : ""}`}
@@ -208,56 +338,18 @@ export default function ComponentToolbar({
         >
           <IconFitaLed size={19} />
         </button>
+        {renderCategoria("interruptores")}
+        <BotaoAuto chave="portas" acoes={acoesAutomaticas} />
+        {renderCategoria("tomadas")}
+        {renderCategoria("telecom")}
+        {renderCategoria("passagem")}
       </div>
 
       <div className="tbar-divider" />
 
-      {/* ─── Componentes ─────────────────────────────────────────── */}
-      <div className="ctb-group">
-        {CATEGORIAS.map((cat) => (
-          <div key={cat.id} className="toolbar-item-wrapper">
-            <button
-              type="button"
-              className={`tbtn ctb-btn ctb-cat ${dropdownAberto === cat.id ? "active" : ""}`}
-              onClick={() => toggleDropdown(cat.id)}
-              aria-expanded={dropdownAberto === cat.id}
-              aria-haspopup="true"
-              aria-label={cat.label}
-              data-tip={dropdownAberto === cat.id ? `Fechar ${cat.label}` : cat.label}
-            >
-              <IconRenderer IconComponent={cat.icon} size={18} />
-              <IconSetaBaixo size={9} />
-            </button>
-
-            {dropdownAberto === cat.id && (
-              <div className="toolbar-dropdown-menu components-grid-dropdown">
-                <div className="dropdown-hint">Arraste os símbolos para a planta:</div>
-                <div className="dropdown-grid">
-                  {cat.items.map((item) => (
-                    <div
-                      key={item.tipo}
-                      className="dropdown-component-item"
-                      draggable
-                      onDragStart={(e) => handleDragStart(e, item.tipo)}
-                      title={`Arraste ${item.label} para a planta`}
-                    >
-                      <div className={`dropdown-component-icon type-${cat.id}`}>
-                        <IconRenderer IconComponent={item.icon} size={32} />
-                      </div>
-                      <span className="dropdown-component-label">{item.label}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-
-      <div className="tbar-divider" />
-
-      {/* ─── Quadros ─────────────────────────────────────────────── */}
-      <div className="ctb-group">
+      {/* ─── Quadros e circuitos ─────────────────────────────────── */}
+      <div className="ctb-group" role="group" aria-label="Quadros e circuitos">
+        <BotaoAuto chave="quadro" acoes={acoesAutomaticas} />
         <div
           className="tbtn ctb-btn ctb-drag"
           draggable
@@ -280,6 +372,36 @@ export default function ComponentToolbar({
         >
           <IconRenderer IconComponent={IconQuadroParcial} size={18} />
         </div>
+        <div
+          className="tbtn ctb-btn ctb-drag"
+          draggable
+          onDragStart={(e) => handleDragStart(e, "contador")}
+          title="Arraste o contador de energia (entrada da instalação) para o canvas"
+          data-tip="Contador de energia"
+          aria-label="Arrastar o contador de energia"
+          role="button"
+        >
+          <IconRenderer IconComponent={IconContador} size={18} />
+        </div>
+        <BotaoAuto chave="circuitos" acoes={acoesAutomaticas} />
+        <BotaoAuto chave="dimensionar" acoes={acoesAutomaticas} />
+      </div>
+
+      <div className="tbar-divider" />
+
+      {/* ─── Condutos ────────────────────────────────────────────── */}
+      <div className="ctb-group" role="group" aria-label="Condutos">
+        <button
+          type="button"
+          className={`tbtn ctb-btn ${modoCabo ? "active" : ""}`}
+          onClick={onToggleModoCabo}
+          aria-pressed={!!modoCabo}
+          data-tip={modoCabo ? "Sair do modo cabo (Esc)" : "Conduto / cabo entre componentes"}
+          aria-label={modoCabo ? "Sair do modo cabo" : "Desenhar cabo entre componentes"}
+        >
+          <IconModoCabo size={19} />
+        </button>
+        <BotaoAuto chave="eletrodutos" acoes={acoesAutomaticas} />
       </div>
     </div>
   );

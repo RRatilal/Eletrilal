@@ -65,6 +65,38 @@
   transform: scale(0.96);
 }
 
+/* ─── Ações automáticas: selo "A" ───────────────────────────────── */
+.ctb-auto .selo-auto {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  min-width: 11px;
+  height: 11px;
+  padding: 0 2px;
+  border-radius: 6px;
+  background: var(--accent-primary);
+  color: var(--bg-toolbar);
+  font-family: var(--font-family);
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 11px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.ctb-auto:disabled .selo-auto {
+  background: var(--text-tertiary);
+}
+
+.ctb-auto[aria-busy="true"] svg {
+  animation: auto-a-correr 0.9s ease-in-out infinite;
+}
+
+@keyframes auto-a-correr {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
 /* ─── Dropdown Menu Geral ───────────────────────────────────────── */
 .toolbar-dropdown-menu {
   position: absolute;

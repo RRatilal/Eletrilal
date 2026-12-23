@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef, useEffect, lazy, Suspense } from "react";
+import React, { useState, useCallback, useRef, useEffect, useMemo, lazy, Suspense } from "react";
 import Toolbar from "./components/Toolbar/Toolbar";
 import ComponentToolbar from "./components/Toolbar/ComponentToolbar";
 import Canvas from "./components/Canvas/Canvas";
@@ -9,6 +9,7 @@ import BottomToolbar from "./components/BottomToolbar/BottomToolbar";
 import PdfImporter from "./components/PdfImporter/PdfImporter";
 import PdfToDxf from "./components/PdfToDxf/PdfToDxf";
 import ExportPdfModal from "./components/ExportPdf/ExportPdfModal";
+import OrcamentoModal from "./components/Orcamento/OrcamentoModal";
 import { ToastProvider, useToast } from "./components/Toast/Toast";
 
 const Canvas3D = lazy(() => import("./components/Canvas/Canvas3D"));
@@ -18,6 +19,9 @@ import { useUndoRedo } from "./hooks/useUndoRedo";
 import { useAutosave } from "./hooks/useAutosave";
 import { useCanvasIntegration } from "./hooks/useCanvasIntegration";
 import { useFloorPlanTools } from "./hooks/useFloorPlanTools";
+import { useAcoesAutomaticas } from "./hooks/useAcoesAutomaticas";
+import { legendaDeCircuitos, rotulosDeCircuito } from "./utils/circuitos";
+import LegendaCircuitos from "./components/Canvas/LegendaCircuitos";
 import { api } from "./api/client";
 import "./App.css";
 
@@ -95,7 +99,7 @@ function HomeScreen({ projetos, erro, novoNome, setNovoNome, criarProjeto, abrir
 }
 
 // ─── Editor ───────────────────────────────────────────────────────────────
-function Editor({ projeto, geometria, setGeometria, componentes, setComponentes, circuitos, setCircuitos, conexoes, setConexoes, rooms, setRooms, voltarHome }) {
+function Editor({ projeto, geometria, setGeometria, componentes, setComponentes, circuitos, setCircuitos, conexoes, setConexoes, rooms, setRooms, voltarHome, onProjetoRenomeado }) {
   const toast = useToast();
 
   // ─── UI State ────────────────────────────────────────────────────────────
@@ -104,11 +108,24 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
   const modoCaboRef = useRef(false);
   useEffect(() => { modoCaboRef.current = modoCabo; }, [modoCabo]);
   const [modoFitaLed, setModoFitaLed] = useState(false);
+  // Cotas e textos: null | "cota" | "texto"
+  const [modoAnotacao, setModoAnotacao] = useState(null);
+  const [anotacoes, setAnotacoes] = useState([]);
   const [pdfImporterAberto, setPdfImporterAberto] = useState(false);
   const [pdfToDxfAberto, setPdfToDxfAberto] = useState(false);
   const [exportPdfAberto, setExportPdfAberto] = useState(false);
+  const [orcamentoAberto, setOrcamentoAberto] = useState(false);
   const [modo3D, setModo3D] = useState(false);
   const [gridVisivel, setGridVisivel] = useState(true);
+  const [circuitosVisiveis, setCircuitosVisiveis] = useState(false);
+  const rotulosCircuito = useMemo(
+    () => (circuitosVisiveis ? rotulosDeCircuito(componentes, circuitos) : null),
+    [circuitosVisiveis, componentes, circuitos]
+  );
+  const linhasLegenda = useMemo(
+    () => (circuitosVisiveis ? legendaDeCircuitos(componentes, circuitos) : []),
+    [circuitosVisiveis, componentes, circuitos]
+  );
   const [fiacaoVisivel, setFiacaoVisivel] = useState(false);
   const [canvasInstance, setCanvasInstance] = useState(null);
   const [canvasRefs, setCanvasRefs] = useState(null);
@@ -126,7 +143,7 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
     floorPlanPosition: floorPlanPositionRef.current,
     plantaTravada,
   }), [componentes, circuitos, conexoes, rooms, floorPlanModifications, plantaTravada]);
-  const { estado: autosaveEstado, carregar: carregarAutosave } = useAutosave(projeto?.id, autosaveData);
+  const { estado: autosaveEstado, carregar: carregarAutosave, guardarAgora } = useAutosave(projeto?.id, autosaveData);
 
   // ─── Restaurar autosave quando o projeto abre ────────────────────────────
   const projectKeyRef = useRef(null);
@@ -196,6 +213,7 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
       floorPlanScaleRef: payload.floorPlanScaleRef,
       floorPlanClipRectRef: payload.floorPlanClipRectRef,
       floorPlanModeRef: payload.floorPlanModeRef,
+      apagarSelecao: payload.apagarSelecao,
     });
   }, []);
 
@@ -294,44 +312,6 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
     setRooms((prev) => [...prev, ...novasRooms]);
     toast.success(`✓ Planta importada — ${novasRooms.length} divisões criadas`);
   }
-  async function handleImportarDivisoesDxf() {
-    try {
-      const { criadas, detetadas, ignoradas } = await api.importarDivisoesDxf(projeto.id);
-      if (criadas.length) setRooms((prev) => [...prev, ...criadas]);
-      if (detetadas === 0) {
-        toast.info("O DXF não tem contornos de divisões com nome.");
-      } else {
-        const extra = ignoradas ? ` (${ignoradas} já existiam)` : "";
-        toast.success(`${criadas.length} divisões importadas do DXF${extra}`);
-      }
-    } catch (e) {
-      toast.error(`Erro ao importar divisões: ${e.message}`);
-    }
-  }
-
-  async function handleInterruptoresDasPortas() {
-    try {
-      const { criados, portas, ja_existiam, sem_divisao } = await api.criarInterruptoresPortas(projeto.id);
-      if (criados.length) {
-        gravar({ componentes, geometria });
-        setComponentes((prev) => [...prev, ...criados]);
-      }
-      if (portas === 0) {
-        toast.info("O DXF não tem portas de batente reconhecíveis.");
-        return;
-      }
-      const notas = [];
-      if (ja_existiam) notas.push(`${ja_existiam} já tinham interruptor`);
-      if (sem_divisao) notas.push(`${sem_divisao} sem divisão interior`);
-      const extra = notas.length ? ` (${notas.join(", ")})` : "";
-      const mensagem = `${criados.length} interruptores colocados junto às portas${extra}`;
-      if (criados.length) toast.success(mensagem);
-      else toast.info(mensagem);
-    } catch (e) {
-      toast.error(`Erro ao colocar interruptores: ${e.message}`);
-    }
-  }
-
   // ─── Refresh data (após divisão automática de circuitos) ───────────────
   const handleRefreshData = useCallback(async () => {
     if (!projeto?.id) return;
@@ -348,6 +328,58 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
     }
   }, [projeto?.id, setCircuitos, setComponentes, toast]);
 
+  // ─── Anotações: cotas e textos ───────────────────────────────────────────
+  useEffect(() => {
+    if (!projeto?.id) return undefined;
+    let ativo = true;
+    api.listarAnotacoes(projeto.id)
+      .then((lista) => { if (ativo) setAnotacoes(lista); })
+      .catch(() => { if (ativo) setAnotacoes([]); });
+    return () => { ativo = false; };
+  }, [projeto?.id]);
+
+  async function handleCriarAnotacao(tipo, dados) {
+    try {
+      const nova = await api.criarAnotacao(projeto.id, { tipo, dados });
+      setAnotacoes((prev) => [...prev, nova]);
+    } catch (e) {
+      toast.error(`Erro ao gravar a ${tipo === "cota" ? "cota" : "anotação"}: ${e.message}`);
+    }
+  }
+
+  async function handleAtualizarAnotacao(id, dados) {
+    try {
+      const atualizada = await api.atualizarAnotacao(id, dados);
+      setAnotacoes((prev) => prev.map((a) => (a.id === id ? atualizada : a)));
+    } catch (e) {
+      toast.error(`Erro ao atualizar a anotação: ${e.message}`);
+    }
+  }
+
+  async function handleApagarAnotacoes(ids) {
+    setAnotacoes((prev) => prev.filter((a) => !ids.includes(a.id)));
+    await Promise.all(ids.map((id) => api.apagarAnotacao(id).catch(() => null)));
+    toast.info(ids.length === 1 ? "Anotação removida" : `${ids.length} anotações removidas`);
+  }
+
+  // ─── Ações automáticas (barra superior) ──────────────────────────────────
+  // Os resultados aparecem no painel de circuitos: limpa a seleção e abre o painel.
+  const acoesAutomaticas = useAcoesAutomaticas({
+    projectId: projeto?.id,
+    toast,
+    onRefreshData: handleRefreshData,
+    onDivisoesCriadas: (criadas) => setRooms((prev) => [...prev, ...criadas]),
+    onConexoesCriadas: (criadas) => setConexoes((prev) => [...prev, ...criadas]),
+    onComponentesCriados: (criados) => {
+      gravar({ componentes, geometria });
+      setComponentes((prev) => [...prev, ...criados]);
+    },
+    aoMostrarCircuitos: () => {
+      limparSelecao?.();
+      setPainelDireitoAberto(true);
+    },
+  });
+
   // ─── Sync Lock ───────────────────────────────────────────────────────────
   useEffect(() => {
     const grupo = canvasRefs?.floorPlanGroupRef?.current;
@@ -363,33 +395,70 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
     }
   }, [plantaTravada, canvasRefs, canvasInstance]);
 
+  // ─── Edição: desfazer / refazer / apagar / guardar / nome ────────────────
+  const aplicarSnapshot = useCallback((snapshot, mensagem) => {
+    if (!snapshot) return false;
+    setComponentes(snapshot.componentes);
+    if (snapshot.geometria) setGeometria(snapshot.geometria);
+    toast.info(mensagem);
+    return true;
+  }, [setComponentes, setGeometria, toast]);
+
+  const handleDesfazer = useCallback((viaBotao = false) => {
+    const feito = aplicarSnapshot(desfazer({ componentes, geometria }), "Desfazer");
+    if (!feito && viaBotao) toast.info("Nada para desfazer.");
+  }, [aplicarSnapshot, desfazer, componentes, geometria, toast]);
+
+  const handleRefazer = useCallback((viaBotao = false) => {
+    const feito = aplicarSnapshot(refazer({ componentes, geometria }), "Refazer");
+    if (!feito && viaBotao) toast.info("Nada para refazer.");
+  }, [aplicarSnapshot, refazer, componentes, geometria, toast]);
+
+  function handleApagarSelecao() {
+    if (!canvasRefs?.apagarSelecao?.()) toast.info("Selecione na planta o que quer apagar.");
+  }
+
+  const handleGuardar = useCallback(() => {
+    // Componentes, circuitos e divisões já ficam no servidor a cada alteração;
+    // isto grava já o estado local (planta, posição, cortes) sem esperar.
+    if (guardarAgora()) toast.success("Projeto guardado");
+    else toast.error("Não foi possível guardar o estado local do projeto.");
+  }, [guardarAgora, toast]);
+
+  async function handleRenomearProjeto(nome) {
+    try {
+      const atualizado = await api.atualizarProjeto(projeto.id, { nome });
+      onProjetoRenomeado?.(atualizado);
+      toast.success("Nome do projeto alterado");
+      return true;
+    } catch (e) {
+      toast.error(`Erro ao mudar o nome: ${e.message}`);
+      return false;
+    }
+  }
+
   // ─── Keyboard Shortcuts ──────────────────────────────────────────────────
   useEffect(() => {
     function handleKeyDown(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault(); // não abrir o "Guardar página" do browser
+        handleGuardar();
+        return;
+      }
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
       if ((e.ctrlKey || e.metaKey) && e.key === "z" && !e.shiftKey) {
-        if (modoCaboRef.current) return;
+        if (modoCaboRef.current) return; // no modo cabo, o Canvas desfaz o último cabo
         e.preventDefault();
-        const snapshot = desfazer({ componentes, geometria });
-        if (snapshot) {
-          setComponentes(snapshot.componentes);
-          if (snapshot.geometria) setGeometria(snapshot.geometria);
-          toast.info("Desfazer");
-        }
+        handleDesfazer();
       }
       if ((e.ctrlKey || e.metaKey) && e.key === "z" && e.shiftKey) {
         e.preventDefault();
-        const snapshot = refazer({ componentes, geometria });
-        if (snapshot) {
-          setComponentes(snapshot.componentes);
-          if (snapshot.geometria) setGeometria(snapshot.geometria);
-          toast.info("Refazer");
-        }
+        handleRefazer();
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [componentes, geometria, setComponentes, setGeometria, desfazer, refazer, toast]);
+  }, [handleDesfazer, handleRefazer, handleGuardar]);
 
   // ─── Render Editor ───────────────────────────────────────────────────────
   return (
@@ -404,22 +473,37 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
         onTogglePainelDireito={() => setPainelDireitoAberto((v) => !v)}
         autosaveEstado={autosaveEstado}
         modo3D={modo3D}
-        onToggleModo3D={() => { setModo3D((v) => !v); setModoCabo(false); setModoFitaLed(false); setFiacaoVisivel(false); }}
+        onToggleModo3D={() => { setModo3D((v) => !v); setModoCabo(false); setModoFitaLed(false); setModoAnotacao(null); setFiacaoVisivel(false); }}
         gridVisivel={gridVisivel}
         onToggleGrid={() => setGridVisivel((v) => !v)}
         fiacaoVisivel={fiacaoVisivel}
         onToggleFiacao={handleToggleFiacao}
         onExportarPNG={exportarCanvasPNG}
         onExportarPDF={() => setExportPdfAberto(true)}
+        onRenomearProjeto={handleRenomearProjeto}
+        onGuardar={handleGuardar}
+        onDesfazer={() => handleDesfazer(true)}
+        onRefazer={() => handleRefazer(true)}
+        onApagarSelecao={handleApagarSelecao}
+        circuitosVisiveis={circuitosVisiveis}
+        onToggleCircuitos={() => setCircuitosVisiveis((v) => !v)}
+        onOrcamento={() => setOrcamentoAberto(true)}
       />
 
       {!modo3D && (
         <ComponentToolbar
           onCriarRoom={handleCriarRoom}
           modoCabo={modoCabo}
-          onToggleModoCabo={() => setModoCabo((v) => !v)}
+          onToggleModoCabo={() => { setModoAnotacao(null); setModoCabo((v) => !v); }}
           modoFitaLed={modoFitaLed}
-          onToggleModoFitaLed={() => setModoFitaLed((v) => !v)}
+          onToggleModoFitaLed={() => { setModoAnotacao(null); setModoFitaLed((v) => !v); }}
+          modoAnotacao={modoAnotacao}
+          onToggleModoAnotacao={(tipo) => {
+            setModoCabo(false);
+            setModoFitaLed(false);
+            setModoAnotacao((atual) => (atual === tipo ? null : tipo));
+          }}
+          acoesAutomaticas={acoesAutomaticas}
         />
       )}
 
@@ -428,6 +512,9 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
       )}
       {pdfToDxfAberto && (
         <PdfToDxf projectId={projeto.id} onGeometriaImportada={(geo) => { setGeometria(geo); setFloorPlanModifications(null); toast.success("Geometria DXF importada"); }} onClose={() => setPdfToDxfAberto(false)} />
+      )}
+      {orcamentoAberto && (
+        <OrcamentoModal projeto={projeto} onClose={() => setOrcamentoAberto(false)} />
       )}
       {exportPdfAberto && (
         <ExportPdfModal projeto={projeto} onClose={() => setExportPdfAberto(false)} />
@@ -449,6 +536,13 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
           onGravarUndo={() => gravar({ componentes, geometria })}
           gridVisivel={gridVisivel}
           onCanvasRef={handleCanvasRef}
+          rotulosCircuito={rotulosCircuito}
+          anotacoes={anotacoes}
+          modoAnotacao={modoAnotacao}
+          onAnotacaoCriar={handleCriarAnotacao}
+          onAnotacaoAtualizar={handleAtualizarAnotacao}
+          onAnotacoesApagadas={handleApagarAnotacoes}
+          onSairModoAnotacao={() => setModoAnotacao(null)}
         />
       )}
 
@@ -459,7 +553,7 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
             projectId={projeto.id} componentes={componentes} circuitos={circuitos}
             onCircuitoCriado={handleCircuitoCriado} onCircuitoAtualizado={handleCircuitoAtualizado}
             onCircuitoApagado={handleCircuitoApagado}
-            onRefreshData={handleRefreshData}
+            resultadoGlobal={acoesAutomaticas.resultadoGlobal}
           />
           <PropertiesPanel
             aberto={painelDireitoAberto && electricalData !== null && electricalData.type !== "floorplan" && !activeTool}
@@ -477,6 +571,9 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
             limparSelecao={limparSelecao}
             onRefreshData={handleRefreshData}
           />
+          {circuitosVisiveis && (
+            <LegendaCircuitos linhas={linhasLegenda} onFechar={() => setCircuitosVisiveis(false)} />
+          )}
           <BottomToolbar
             onZoomIn={() => { if (!canvasInstance) return; const c = canvasInstance.getCenterPoint(); let z = canvasInstance.getZoom(); z = Math.min(z * 1.3, 20); canvasInstance.zoomToPoint(c, z); canvasInstance.renderAll(); setZoomNivel(z); }}
             onZoomOut={() => { if (!canvasInstance) return; const c = canvasInstance.getCenterPoint(); let z = canvasInstance.getZoom(); z = Math.max(z / 1.3, 0.05); canvasInstance.zoomToPoint(c, z); canvasInstance.renderAll(); setZoomNivel(z); }}
@@ -492,8 +589,6 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
             confirmarCrop={confirmarCrop} confirmarLimpeza={confirmarLimpeza} confirmarCalibracao={confirmarCalibracao}
             desativarFerramenta={desativarFerramenta}
             escalaAtual={canvasRefs?.floorPlanGroupRef?.current?.scaleX || 1}
-            onImportarDivisoesDxf={handleImportarDivisoesDxf}
-            onInterruptoresDasPortas={handleInterruptoresDasPortas}
           />
         </>
       )}
@@ -504,12 +599,17 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
 // ─── App Root ─────────────────────────────────────────────────────────────
 export default function App() {
   const {
-    projetos, projeto, geometria, setGeometria,
+    projetos, setProjetos, projeto, setProjeto, geometria, setGeometria,
     componentes, setComponentes, circuitos, setCircuitos,
     conexoes, setConexoes, rooms, setRooms,
     novoNome, setNovoNome, erro,
     abrirProjeto, criarProjeto, apagarProjeto, voltarHome, formatDate,
   } = useProjectManager();
+
+  const handleProjetoRenomeado = useCallback((atualizado) => {
+    setProjeto((atual) => (atual && atual.id === atualizado.id ? { ...atual, ...atualizado } : atual));
+    setProjetos((lista) => lista.map((p) => (p.id === atualizado.id ? { ...p, ...atualizado } : p)));
+  }, [setProjeto, setProjetos]);
 
   // Funções que ligam o gestor de projetos aos handlers de UI
   const handleAbrirProjeto = useCallback(async (p) => {
@@ -546,6 +646,7 @@ export default function App() {
           conexoes={conexoes} setConexoes={setConexoes}
           rooms={rooms} setRooms={setRooms}
           voltarHome={voltarHome}
+          onProjetoRenomeado={handleProjetoRenomeado}
         />
       </ToastProvider>
     </ThemeProvider>

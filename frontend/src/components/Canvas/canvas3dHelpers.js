@@ -14,7 +14,7 @@ export const ALTURAS = {
   interruptor: 1.1, interruptor_simples: 1.1, interruptor_duplo: 1.1,
   interruptor_triplo: 1.1, interruptor_intermediario: 1.1, interruptor_paralelo: 1.1,
   interruptor_dimmer: 1.1, interruptor_pulsador: 1.1,
-  quadro: 1.5, outro: 1.0,
+  quadro: 1.5, contador: 1.5, outro: 1.0,
 };
 
 export const CORES_COMP = {
@@ -30,7 +30,7 @@ export const CORES_COMP = {
   interruptor: 0x22c55e, interruptor_simples: 0x22c55e, interruptor_duplo: 0x22c55e,
   interruptor_triplo: 0x22c55e, interruptor_intermediario: 0x22c55e, interruptor_paralelo: 0x22c55e,
   interruptor_dimmer: 0x22c55e, interruptor_pulsador: 0x22c55e,
-  quadro: 0xef4444, outro: 0x8b5cf6,
+  quadro: 0xef4444, contador: 0x64748b, outro: 0x8b5cf6,
 };
 
 // Layer para bloom seletivo (apenas a fita LED bloom, resto da cena não)
@@ -149,6 +149,8 @@ export function getComponentGeometry(c, overrideY) {
     return { geom, cor, yFinal, extraMesh, yAlt, numSwitches };
   } else if (c.tipo === "quadro") {
     geom = new THREE.BoxGeometry(0.3, 0.4, 0.06);
+  } else if (c.tipo === "contador") {
+    geom = new THREE.BoxGeometry(0.25, 0.35, 0.12);
   } else if (c.tipo.startsWith("caixa_passagem")) {
     let alturaM = ALTURAS.caixa_passagem;
     try {
@@ -175,7 +177,7 @@ export function getComponentGeometry(c, overrideY) {
 }
 
 export function getComponentPosition3D(c, yFinal) {
-  const isWallComp = c.tipo.startsWith("tomada") || c.tipo.startsWith("interruptor") || c.tipo === "quadro";
+  const isWallComp = c.tipo.startsWith("tomada") || c.tipo.startsWith("interruptor") || c.tipo === "quadro" || c.tipo === "contador";
   let posX = c.x;
   let posZ = -c.y;
 

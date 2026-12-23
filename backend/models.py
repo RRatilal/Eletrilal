@@ -26,6 +26,7 @@ class Project(Base):
     components = relationship("Component", back_populates="project", cascade="all, delete-orphan", passive_deletes=True)
     circuits = relationship("Circuit", back_populates="project", cascade="all, delete-orphan", passive_deletes=True)
     connections = relationship("Connection", back_populates="project", cascade="all, delete-orphan", passive_deletes=True)
+    anotacoes = relationship("Anotacao", back_populates="project", cascade="all, delete-orphan", passive_deletes=True)
 
 
 class Room(Base):
@@ -97,3 +98,20 @@ class Connection(Base):
     c1_y = Column(Float, nullable=True)  # Ponto de controlo Y (curva Bezier)
 
     project = relationship("Project", back_populates="connections")
+
+
+class Anotacao(Base):
+    """Cota ou texto desenhado sobre a planta.
+
+    ``dados`` (JSON, metros no referencial da planta):
+    - cota: {"x1", "y1", "x2", "y2"}
+    - texto: {"x", "y", "texto", "tamanho"} (tamanho = altura da letra em m)
+    """
+    __tablename__ = "anotacoes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    tipo = Column(String(20), nullable=False)  # cota | texto
+    dados = Column(JSON, nullable=False)
+
+    project = relationship("Project", back_populates="anotacoes")

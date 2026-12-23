@@ -606,3 +606,154 @@ def test_gerar_componentes_por_divisao(client, tmp_path):
     finally:
         if enviado and os.path.exists(enviado):
             os.remove(enviado)  # o upload grava em backend/data/uploads
+
+
+def test_mudar_nome_do_projeto(client):
+    pid = client.post("/api/projects", json={"nome": "Sem título"}).json()["id"]
+    r = client.patch(f"/api/projects/{pid}", json={"nome": "  Moradia T4  "})
+    assert r.status_code == 200 and r.json()["nome"] == "Moradia T4"
+    assert client.get(f"/api/projects/{pid}").json()["nome"] == "Moradia T4"
+    assert client.patch(f"/api/projects/{pid}", json={"nome": "   "}).status_code == 422
+    assert client.patch("/api/projects/999999", json={"nome": "X"}).status_code == 404
+
+
+def _casa_tres_divisoes(client):
+    """Hall | Sala | Quarto lado a lado (4 m de fundo) com luzes e tomadas na sala e no quarto."""
+    pid = client.post("/api/projects", json={"nome": "Auto"}).json()["id"]
+    _divisao(client, pid, "Hall", 0, 0, 2, 4)
+    _divisao(client, pid, "Sala", 2, 0, 7, 4)
+    _divisao(client, pid, "Quarto", 7, 0, 10, 4)
+    pontos = [
+        ("lampada_simples", 4.5, 2.0, 100), ("tomada_baixa", 2.2, 1.0, 150), ("tomada_baixa", 6.8, 3.0, 150),
+        ("lampada_simples", 8.5, 2.0, 100), ("tomada_baixa", 7.2, 1.0, 150), ("tomada_baixa", 9.8, 3.0, 150),
+    ]
+    ids = [_componente(client, pid, t, x, y, p)["id"] for t, x, y, p in pontos]
+    return pid, ids
+
+
+def test_contador_e_um_componente_valido(client):
+    pid = client.post("/api/projects", json={"nome": "Contador"}).json()["id"]
+    r = client.post(f"/api/projects/{pid}/components", json={"tipo": "contador", "x": 0, "y": 0})
+    assert r.status_code == 200 and r.json()["tipo"] == "contador"
+    import io
+    from pdf_symbols import _desenhar_simbolo
+    espiao = _PdfCanvasSpy(PdfCanvas(io.BytesIO(), pagesize=landscape(A4)))
+    _desenhar_simbolo(espiao, "contador", 10, 10, tamanho=6)
+    assert "kWh" in espiao.textos
+
+
+def test_quadro_automatico_no_hall_junto_ao_centro_de_cargas(client):
+    pid, _ = _casa_tres_divisoes(client)
+    client.post(f"/api/projects/{pid}/dividir-circuitos-automatico")  # sem quadro: circuitos sem quadro
+    sem_quadro = client.get(f"/api/projects/{pid}/circuits").json()
+    assert sem_quadro and all(c["quadro_id"] is None for c in sem_quadro)
+    r = client.post(f"/api/projects/{pid}/components/quadro-automatico").json()
+    quadro = r["criado"]
+    assert r["divisao"] == "Hall", "prefere a divisão de passagem"
+    assert (round(quadro["x"], 2), round(quadro["y"], 2)) == (1.9, 2.0), "parede do hall virada para a sala, à altura do centro de cargas"
+    assert quadro["rotacao"] == -90.0
+    assert json.loads(quadro["rotulo"])["tipo_fase"] == "monofasico"
+    assert r["circuitos_associados"] == len(sem_quadro)
+    assert all(c["quadro_id"] == quadro["id"] for c in client.get(f"/api/projects/{pid}/circuits").json())
+    again = client.post(f"/api/projects/{pid}/components/quadro-automatico").json()
+    assert again["criado"] is None, "não põe um segundo quadro geral"
+
+
+def test_eletrodutos_automaticos_ligam_tudo_ao_quadro(client):
+    pid, ids = _casa_tres_divisoes(client)
+    client.post(f"/api/projects/{pid}/components/quadro-automatico")
+    contador = _componente(client, pid, "contador", 0.1, 3.9, 0)
+    r = client.post(f"/api/projects/{pid}/connections/automaticas").json()
+    assert len(r["criadas"]) == len(ids) + 1, "uma árvore: um troço por ponto + o contador"
+    comps = {c["id"]: c for c in client.get(f"/api/projects/{pid}/components").json()}
+    quadro = next(c for c in comps.values() if c["tipo"] == "quadro")
+    pares = [(c["origem_id"], c["destino_id"]) for c in r["criadas"]]
+    assert (contador["id"], quadro["id"]) in pares, "o contador liga diretamente ao quadro geral"
+    # Tudo ligado ao quadro
+    vizinhos = {}
+    for a, b in pares:
+        vizinhos.setdefault(a, set()).add(b)
+        vizinhos.setdefault(b, set()).add(a)
+    vistos, pilha = {quadro["id"]}, [quadro["id"]]
+    while pilha:
+        for v in vizinhos.get(pilha.pop(), ()):
+            if v not in vistos:
+                vistos.add(v)
+                pilha.append(v)
+    assert set(ids) | {contador["id"]} <= vistos
+    # Só um troço por fronteira entre divisões (hall→sala e sala→quarto)
+    sala = lambda c: "Hall" if c["x"] < 2 else ("Sala" if c["x"] < 7 else "Quarto")
+    cruzam = [p for p in pares if contador["id"] not in p and sala(comps[p[0]]) != sala(comps[p[1]])]
+    assert len(cruzam) == 2
+    assert client.post(f"/api/projects/{pid}/connections/automaticas").json()["criadas"] == [], "não duplica"
+
+
+def test_eletrodutos_alimentam_o_quadro_parcial(client):
+    pid = client.post("/api/projects", json={"nome": "QP"}).json()["id"]
+    qe = _quadro(client, pid, "monofasico")
+    qp = client.post(f"/api/projects/{pid}/components", json={
+        "tipo": "quadro_parcial", "x": 20, "y": 0, "rotulo": json.dumps({"nome": "QP", "quadro_pai_id": qe["id"]}),
+    }).json()
+    r = client.post(f"/api/projects/{pid}/connections/automaticas").json()
+    assert [(c["origem_id"], c["destino_id"]) for c in r["criadas"]] == [(qe["id"], qp["id"])]
+    assert client.post(f"/api/projects/{pid}/connections/automaticas").json()["criadas"] == []
+
+
+def test_anotacoes_crud_e_pdf(client, tmp_path):
+    pid = client.post("/api/projects", json={"nome": "Cotas"}).json()["id"]
+    cota = client.post(f"/api/projects/{pid}/anotacoes", json={"tipo": "cota", "dados": {"x1": 0, "y1": 0, "x2": 3.45, "y2": 0}})
+    assert cota.status_code == 200 and cota.json()["dados"] == {"x1": 0.0, "y1": 0.0, "x2": 3.45, "y2": 0.0}
+    texto = client.post(f"/api/projects/{pid}/anotacoes", json={"tipo": "texto", "dados": {"x": 1, "y": 2, "texto": "  Quadro aqui  "}}).json()
+    assert texto["dados"] == {"x": 1.0, "y": 2.0, "texto": "Quadro aqui", "tamanho": 0.25}
+    assert client.post(f"/api/projects/{pid}/anotacoes", json={"tipo": "cota", "dados": {"x1": 1, "y1": 1, "x2": 1, "y2": 1}}).status_code == 422
+    assert client.post(f"/api/projects/{pid}/anotacoes", json={"tipo": "texto", "dados": {"x": 0, "y": 0, "texto": " "}}).status_code == 422
+
+    movido = client.patch(f"/api/anotacoes/{texto['id']}", json={"dados": {"x": 5, "y": 6, "texto": "Novo"}}).json()
+    assert movido["dados"]["x"] == 5.0 and movido["dados"]["texto"] == "Novo"
+    assert client.patch(f"/api/anotacoes/{texto['id']}", json={"dados": {"x": 5, "y": 6, "texto": ""}}).status_code == 422
+
+    # Vão para o PDF da planta (medida com vírgula decimal)
+    from pdf_exporter import _desenhar_anotacoes
+    import io
+    from types import SimpleNamespace as NS
+    espiao = _PdfCanvasSpy(PdfCanvas(io.BytesIO(), pagesize=landscape(A4)))
+    lista = [NS(**a) for a in client.get(f"/api/projects/{pid}/anotacoes").json()]
+    _desenhar_anotacoes(espiao, lista, lambda x, y: (x * 10, y * 10), 10.0)
+    assert "3,45 m" in espiao.textos and "Novo" in espiao.textos
+
+    assert client.request("DELETE", f"/api/anotacoes/{texto['id']}").json() == {"ok": True}
+    assert [a["tipo"] for a in client.get(f"/api/projects/{pid}/anotacoes").json()] == ["cota"]
+    # (Apagar o projeto apaga as anotações por ON DELETE CASCADE no MySQL; o SQLite
+    # dos testes não ativa chaves estrangeiras, por isso não se verifica aqui.)
+
+
+def test_orcamento_do_projeto(client):
+    """Quadro + circuitos + eletrodutos + dimensionamento → lista de materiais coerente."""
+    pid, ids = _casa_tres_divisoes(client)
+    _componente(client, pid, "interruptor_simples", 2.1, 3.9, 0)
+    _componente(client, pid, "contador", 0.1, 3.9, 0)
+    vazio = client.get(f"/api/projects/{pid}/orcamento").json()
+    assert any("Ainda não há eletrodutos" in n for n in vazio["notas"])
+
+    client.post(f"/api/projects/{pid}/components/quadro-automatico")
+    client.post(f"/api/projects/{pid}/dividir-circuitos-automatico")
+    client.post(f"/api/projects/{pid}/connections/automaticas")
+    client.post(f"/api/projects/{pid}/dimensionamento-global")
+    r = client.get(f"/api/projects/{pid}/orcamento").json()
+    itens = {i["chave"]: i for i in r["itens"]}
+
+    assert itens["ap:tomada_baixa"]["quantidade"] == 4
+    assert itens["ap:interruptor_simples"]["quantidade"] == 1
+    assert itens["luz:lampada_simples"]["quantidade"] == 2
+    assert itens["caixa_aparelhagem"]["quantidade"] == 5, "uma por tomada e interruptor"
+    assert itens["contador"]["quantidade"] == 1
+    assert any(k.startswith("quadro:") for k in itens) and "dg" in itens and "dr" in itens
+    disjuntores = [i for k, i in itens.items() if k.startswith("dj:")]
+    circuitos = client.get(f"/api/projects/{pid}/circuits").json()
+    assert sum(i["quantidade"] for i in disjuntores) == len(circuitos)
+    assert not any(i["estimado"] for i in disjuntores), "calibres do dimensionamento"
+    cabos = [i for k, i in itens.items() if k.startswith("cabo:")]
+    assert cabos and all(i["unidade"] == "m" and i["quantidade"] > 0 and not i["estimado"] for i in cabos)
+    assert itens["tubo:embutido"]["quantidade"] > 0
+    categorias = [i["categoria"] for i in r["itens"]]
+    assert categorias == sorted(categorias, key=["Aparelhagem", "Iluminação", "Comunicações", "Quadros e proteções", "Condutores", "Tubos e caixas"].index)

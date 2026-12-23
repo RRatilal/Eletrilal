@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from database import init_db
 import models  # noqa: F401 - necessário para o create_all conhecer as tabelas
-from routers import projects, components, dimensionamento, upload, export
+from routers import projects, components, dimensionamento, upload, export, anotacoes
 
 
 @asynccontextmanager
@@ -51,6 +51,7 @@ app.include_router(components.router, prefix="/api")
 app.include_router(dimensionamento.router, prefix="/api")
 app.include_router(upload.router, prefix="/api")
 app.include_router(export.router, prefix="/api")
+app.include_router(anotacoes.router, prefix="/api")
 
 
 @app.get("/api/health")

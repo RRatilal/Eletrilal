@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import * as fabric from "fabric";
 import { useFabricCanvas, ESCALA_PX_POR_METRO } from "../../hooks/useFabricCanvas";
 import { useCanvasCurveHandle } from "./useCanvasCurveHandle";
+import { useCanvasAnotacoes } from "./useCanvasAnotacoes";
 import { api } from "../../api/client";
 import { useToast } from "../Toast/Toast";
 import "./Canvas.css";
@@ -34,7 +35,14 @@ export default function Canvas({
   gridVisivel,
   onCanvasRef,
   floorPlanModifications,
-  floorPlanPosition
+  floorPlanPosition,
+  rotulosCircuito = null,
+  anotacoes = [],
+  modoAnotacao = null,
+  onAnotacaoCriar,
+  onAnotacaoAtualizar,
+  onAnotacoesApagadas,
+  onSairModoAnotacao,
 }) {
   const containerRef = useRef(null);
   const canvasElRef = useRef(null);
@@ -44,6 +52,7 @@ export default function Canvas({
     desenharGeometria, desenharComponente, desenharFitaLed,
     desenharConexao, desenharRoom, atualizarConexoes, encontrarComponenteEm,
     limpar, setGridVisible, carregarFiacao, ocultarFiacao, toggleFloorPlanLock, exportarPNG,
+    definirRotulosCircuito,
     geometriaRef, floorPlanGroupRef, floorPlanScaleRef,
     floorPlanClipRectRef, floorPlanModeRef,
   } = useFabricCanvas(canvasElRef, containerRef);
@@ -56,6 +65,25 @@ export default function Canvas({
   useEffect(() => { fitaLedPontosRef.current = fitaLedPontos; }, [fitaLedPontos]);
   const fitaLedTempLine = useRef(null);
   const fitaLedTempCircles = useRef([]);
+  // Definida mais abaixo (precisa do callbacksRef); o pai chama-a pelo onCanvasRef.
+  const apagarSelecaoRef = useRef(null);
+
+  // Cotas e textos sobre a planta
+  const { sincronizarAnotacoes } = useCanvasAnotacoes({
+    fabricCanvasRef,
+    pronto,
+    anotacoes,
+    modo: modoAnotacao,
+    onCriar: onAnotacaoCriar,
+    onAtualizar: onAnotacaoAtualizar,
+    onApagar: onAnotacoesApagadas,
+    onSairModo: onSairModoAnotacao,
+  });
+
+  // Números dos circuitos junto aos componentes (null = ocultos)
+  useEffect(() => {
+    if (pronto) definirRotulosCircuito(rotulosCircuito);
+  }, [pronto, rotulosCircuito, definirRotulosCircuito]);
 
   // Forward do fabricCanvasRef e refs do floor plan para o componente pai
   useEffect(() => {
@@ -71,6 +99,7 @@ export default function Canvas({
         floorPlanScaleRef,
         floorPlanClipRectRef,
         floorPlanModeRef,
+        apagarSelecao: () => apagarSelecaoRef.current?.() ?? false,
       });
     }
   }, [pronto, fabricCanvasRef, exportarPNG, carregarFiacao, ocultarFiacao, toggleFloorPlanLock, geometriaRef, floorPlanGroupRef,
@@ -196,6 +225,9 @@ export default function Canvas({
 
     // 4. Desenhar conexões elétricas (cabos)
     conexoes.forEach((con) => desenharConexao(con, componentes));
+
+    // 4b. Cotas e textos (o limpar() acima também os tirou)
+    sincronizarAnotacoes();
 
     // 5. Render único no fim
     fabricCanvasRef.current?.requestRenderAll();
@@ -546,6 +578,59 @@ export default function Canvas({
     ultimosCabosIds: ultimosCabosRef.current,
   };
 
+  // Apaga o que está selecionado (componentes, cabos, divisões, linhas do DXF).
+  // Usado pela tecla Delete e pelo botão "Apagar" da barra superior.
+  // Devolve false se não havia nada apagável selecionado.
+  const apagarSelecao = useCallback(() => {
+    const c = fabricCanvasRef.current;
+    const activeObject = c?.getActiveObject();
+    if (!activeObject) return false;
+
+    const isMulti = activeObject.type === "activeSelection";
+    const objectsToDelete = isMulti ? [...activeObject.getObjects()] : [activeObject];
+
+    const componentesParaApagar = [];
+    const conexoesParaApagar = [];
+    const roomsParaApagar = [];
+    const dxfParaApagar = [];
+    const anotacoesParaApagar = [];
+
+    objectsToDelete.forEach((obj) => {
+      if (obj.data?.anotacaoId) {
+        anotacoesParaApagar.push(obj);
+      } else if (obj.data?.componentId) {
+        componentesParaApagar.push(obj);
+      } else if (obj.data?.connectionId) {
+        conexoesParaApagar.push(obj);
+      } else if (obj.data?.roomId) {
+        roomsParaApagar.push(obj);
+      } else if (obj.data?.isDxfGeometry) {
+        dxfParaApagar.push(obj);
+      }
+    });
+
+    if (
+      componentesParaApagar.length === 0 &&
+      conexoesParaApagar.length === 0 &&
+      roomsParaApagar.length === 0 &&
+      dxfParaApagar.length === 0 &&
+      anotacoesParaApagar.length === 0
+    ) {
+      return false;
+    }
+
+    c.discardActiveObject();
+    callbacksRef.current.executarRemocoes?.(
+      componentesParaApagar,
+      conexoesParaApagar,
+      roomsParaApagar,
+      dxfParaApagar,
+      anotacoesParaApagar
+    );
+    return true;
+  }, [fabricCanvasRef]);
+  apagarSelecaoRef.current = apagarSelecao;
+
   useEffect(() => {
     function handleKeyDown(e) {
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
@@ -554,49 +639,7 @@ export default function Canvas({
       if (!c) return;
 
       if (e.key === "Delete" || e.key === "Backspace") {
-        const activeObject = c.getActiveObject();
-        if (!activeObject) return;
-
-        const isMulti = activeObject.type === "activeSelection";
-        const objectsToDelete = isMulti ? [...activeObject.getObjects()] : [activeObject];
-
-        if (objectsToDelete.length === 0) return;
-
-        const componentesParaApagar = [];
-        const conexoesParaApagar = [];
-        const roomsParaApagar = [];
-        const dxfParaApagar = [];
-
-        objectsToDelete.forEach((obj) => {
-          if (obj.data?.componentId) {
-            componentesParaApagar.push(obj);
-          } else if (obj.data?.connectionId) {
-            conexoesParaApagar.push(obj);
-          } else if (obj.data?.roomId) {
-            roomsParaApagar.push(obj);
-          } else if (obj.data?.isDxfGeometry) {
-            dxfParaApagar.push(obj);
-          }
-        });
-
-        if (
-          componentesParaApagar.length === 0 &&
-          conexoesParaApagar.length === 0 &&
-          roomsParaApagar.length === 0 &&
-          dxfParaApagar.length === 0
-        ) {
-          return;
-        }
-
-        e.preventDefault();
-        c.discardActiveObject();
-
-        callbacksRef.current.executarRemocoes?.(
-          componentesParaApagar,
-          conexoesParaApagar,
-          roomsParaApagar,
-          dxfParaApagar
-        );
+        if (apagarSelecao()) e.preventDefault();
       }
 
       // Ctrl+Z: undo last cable (only in cable mode)
@@ -628,11 +671,17 @@ export default function Canvas({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [fabricCanvasRef, toast]);
+  }, [fabricCanvasRef, toast, apagarSelecao]);
 
-  async function executarRemocoes(componentesParaApagar, conexoesParaApagar, roomsParaApagar, dxfParaApagar) {
+  async function executarRemocoes(componentesParaApagar, conexoesParaApagar, roomsParaApagar, dxfParaApagar, anotacoesParaApagar = []) {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
+
+    if (anotacoesParaApagar.length > 0) {
+      anotacoesParaApagar.forEach((obj) => canvas.remove(obj));
+      const ids = anotacoesParaApagar.map((obj) => obj.data.anotacaoId);
+      setTimeout(() => onAnotacoesApagadas?.(ids), 0);
+    }
 
     // 1. Remover fisicamente do Canvas de forma síncrona imediata
     // Isso dá feedback instantâneo ao utilizador

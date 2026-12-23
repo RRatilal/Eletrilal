@@ -33,6 +33,7 @@ TIPOS_NOMES = {
     "lampada_jardim": "Lâmpada de jardim",
     "quadro": "Quadro Geral (QGBT)",
     "quadro_parcial": "Quadro Parcial (QP)",
+    "contador": "Contador de energia",
     "caixa_passagem": "Caixa de passagem",
     "passagem_sobe": "Passagem sobe",
     "passagem_desce": "Passagem desce",
@@ -280,6 +281,10 @@ def _desenhar_simbolo(canvas, tipo, x, y, tamanho=6, rotacao=0.0):
     elif tipo == "quadro":
         canvas.rect(x - s, y - s * 0.72, 2 * s, 1.44 * s, stroke=1, fill=0)
         canvas.line(x - s * 0.7, y, x + s * 0.7, y)
+    elif tipo == "contador":
+        canvas.rect(x - s, y - s * 0.72, 2 * s, 1.44 * s, stroke=1, fill=0)
+        canvas.setFont("Helvetica-Bold", max(3.0, s * 0.62))
+        canvas.drawCentredString(x, y - s * 0.22, "kWh")
     elif "campainha" in tipo:
         canvas.arc(x - s, y - s * 0.5, x + s, y + s, 0, 180)
         canvas.circle(x, y - s * 0.15, s * 0.14, stroke=1, fill=1)

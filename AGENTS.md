@@ -93,13 +93,15 @@ backend/
     validator.py          # power-limit / proximity checks
     phases.py             # phase allocation / balancing helpers
     routing.py            # connection-graph routing (Dijkstra, cable lengths)
-    colocacao.py          # auto placement: switches at doors, lights/sockets per room type (Voltimum guide)
+    colocacao.py          # auto placement: switches at doors, lights/sockets per room type (Voltimum guide), board at load centre, conduit tree (Prim)
+    orcamento.py          # bill of materials: devices, protections (same rules as the unifilar), conductors along conduit paths, tubes
   routers/
     projects.py           # projects, rooms (incl. batch delete), circuits CRUD + geometry
     components.py         # components + connections CRUD and batch ops
     dimensionamento.py    # sizing (single/global), auto circuit split, conduit wiring
     upload.py             # DXF upload, PDF plant import, PDF→DXF
-    export.py             # DXF + PDF export
+    export.py             # DXF + PDF export, bill of materials (orçamento)
+    anotacoes.py          # plan annotations: cotas (dimensions) and textos, drawn on canvas and PDF plan
 ```
 
 Import helpers from the module that owns them (e.g. `routers.dimensionamento`, `electrical.phases`); `routers/projects.py` does not re-export them.
@@ -114,6 +116,11 @@ Import helpers from the module that owns them (e.g. `routers.dimensionamento`, `
 - `POST /projects/{id}/rooms/importar-dxf` — rooms from named closed outlines in the DXF (`extrair_divisoes`)
 - `POST /projects/{id}/components/interruptores-portas` — one `interruptor_simples` per swing door (`extrair_portas`: arc = hinge, drawn leaf = open side), latch side, inside the room the door opens into
 - `POST /projects/{id}/components/gerar-por-divisao` — pre-design: lights, general/dedicated sockets and switches in every room without lights/sockets (`electrical/colocacao.py`); needs rooms, uses DXF doors when present
+- `POST /projects/{id}/components/quadro-automatico` — QE at the load centre on a wall of a circulation room; assigns circuits without board
+- `POST /projects/{id}/connections/automaticas` — conduit tree from each board (Prim, extra cost between rooms); contador → QE, QP → parent board
+- `GET/POST /projects/{id}/anotacoes`, `PATCH/DELETE /anotacoes/{id}` — cotas/textos (`dados` JSON in metres)
+- `GET /projects/{id}/orcamento` — bill of materials (no prices; unit prices live in the browser, key `electrilal_precos_orcamento`)
+- `PATCH /projects/{id}` — rename project
 - `GET /projects/{id}/export/dxf`
 - Uploads: `backend/data/uploads/` (50 MB max); exports: `backend/data/exports/`
 
@@ -130,6 +137,8 @@ frontend/src/
     useAutosave.js        # localStorage autosave (~2s debounce)
     useUndoRedo.js        # undo stack
     ThemeContext.jsx      # light/dark theme
+    useAcoesAutomaticas.js   # automatic actions ("A" badge in toolbar row 2): rooms from DXF, components, door switches, board, circuits, sizing, conduits
+    circuitLabelsRenderer.js # circuit numbers next to components (after:render)
   components/
     Canvas/               # Canvas.jsx, Canvas3D.jsx, SymbolFactory.js
     Sidebar/              # general + plant tools + component forms
@@ -139,6 +148,7 @@ frontend/src/
     PropertiesPanel/      # selected object properties
     ComponentPanel/       # palette of electrical symbols
     PdfImporter/, PdfToDxf/
+    Orcamento/            # bill of materials modal (editable unit prices, CSV export)
     Toast/
 ```
 

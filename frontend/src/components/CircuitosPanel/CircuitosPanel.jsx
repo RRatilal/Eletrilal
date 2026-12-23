@@ -54,23 +54,17 @@ export default function CircuitosPanel({
   onCircuitoCriado,
   onCircuitoAtualizado,
   onCircuitoApagado,
-  onRefreshData,
+  resultadoGlobal,
 }) {
   const [novoCircuitoNome, setNovoCircuitoNome] = useState("");
   const [dimensionamentos, setDimensionamentos] = useState({});
   const [calculating, setCalculating] = useState({});
-  const [calculatingAll, setCalculatingAll] = useState(false);
-  const [dividindo, setDividindo] = useState(false);
-  const [gerando, setGerando] = useState(false);
-  const [globalResults, setGlobalResults] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
   const [expandedQuadros, setExpandedQuadros] = useState({});
   const toast = useToast();
 
   // Reset states when switching projects
   useEffect(() => {
-    setGlobalResults(null);
-    setCalculatingAll(false);
     setDimensionamentos({});
   }, [projectId]);
 
@@ -195,20 +189,6 @@ export default function CircuitosPanel({
     }
   }
 
-  async function dimensionarTodos() {
-    setCalculatingAll(true);
-    setGlobalResults(null);
-    try {
-      const resultado = await api.dimensionarTodosCircuitos(projectId);
-      setGlobalResults(resultado);
-      toast.success("Dimensionamento global concluído");
-    } catch (err) {
-      toast.error(`Erro no dimensionamento global: ${err.message}`);
-    } finally {
-      setCalculatingAll(false);
-    }
-  }
-
   async function apagarCircuito(circuitId) {
     try {
       await api.apagarCircuito(circuitId);
@@ -216,58 +196,6 @@ export default function CircuitosPanel({
       toast.success("Circuito apagado");
     } catch (err) {
       toast.error(`Erro ao apagar circuito: ${err.message}`);
-    }
-  }
-
-  async function gerarComponentesPorDivisao() {
-    setGerando(true);
-    try {
-      const { criados, resumo, ignoradas } = await api.gerarComponentesPorDivisao(projectId);
-      const extra = ignoradas.length ? ` (${ignoradas.length} divisões já tinham componentes)` : "";
-      if (criados.length === 0) {
-        toast.info(`Nenhum componente colocado${extra}.`);
-        return;
-      }
-      toast.success(`${criados.length} componentes colocados em ${resumo.length} divisões${extra}`);
-      toast.warning("Reveja as tomadas das casas de banho: não podem ficar nos volumes 0 e 1.");
-      if (onRefreshData) await onRefreshData();
-    } catch (err) {
-      toast.error(`Erro ao colocar componentes: ${err.message}`);
-    } finally {
-      setGerando(false);
-    }
-  }
-
-  async function dividirCircuitosAutomatico() {
-    setDividindo(true);
-    try {
-      const resultado = await api.dividirCircuitosAutomatico(projectId);
-      if (resultado.total_circuitos_criados === 0) {
-        toast.info(resultado.mensagem || "Nenhum componente por atribuir.");
-        return;
-      }
-      toast.success(`${resultado.total_circuitos_criados} circuitos criados automaticamente`);
-      if (resultado.aviso_potencia) {
-        toast.warning(resultado.aviso_potencia);
-      }
-      if (resultado.aviso_quadro) {
-        toast.warning(resultado.aviso_quadro);
-      }
-      // Recarregar componentes + circuitos do backend (circuit_ids foram alterados)
-      if (resultado.total_circuitos_criados > 0) {
-        if (onRefreshData) {
-          await onRefreshData();
-        } else {
-          // Fallback: atualizar estado local com objetos mínimos
-          for (const c of resultado.circuitos) {
-            onCircuitoCriado?.(c);
-          }
-        }
-      }
-    } catch (err) {
-      toast.error(`Erro na divisão automática: ${err.message}`);
-    } finally {
-      setDividindo(false);
     }
   }
 
@@ -533,55 +461,11 @@ export default function CircuitosPanel({
           )}
         </div>
 
-        {/* Botões de ações em lote */}
-        <div className="dim-global-section">
-          <button
-            className="btn-dividir-auto"
-            onClick={gerarComponentesPorDivisao}
-            disabled={gerando}
-            title={`Colocar componentes nas divisões
-
-Em cada divisão que ainda não tem luzes nem tomadas, coloca os pontos
-recomendados para o tipo de divisão (sala, quarto, cozinha, casa de banho,
-corredor, arrumos, lavandaria, varanda): pontos de luz no teto, tomadas
-junto às paredes (incluindo as dedicadas da cozinha e da lavandaria) e
-interruptores junto às portas do DXF.
-
-Precisa das divisões (importe-as do DXF ou desenhe-as). Os componentes
-ficam sem circuito: use a seguir "Dividir Circuitos Automaticamente".`}
-          >
-            {gerando ? "A colocar..." : "🏠 Colocar Componentes nas Divisões"}
-          </button>
-
-          <button
-            className="btn-dividir-auto"
-            onClick={dividirCircuitosAutomatico}
-            disabled={dividindo}
-            title={`Dividir circuitos (TUG, Iluminação, TUE)
-
-Esta função atribui circuito automaticamente aos componentes que
-AINDA NÃO TÊM circuito definido, seguindo os critérios:
-1. Cargas mono, bi e trifásicas não ficarão no mesmo circuito;
-2. Circuito de iluminação ficará separado dos circuitos de tomadas;
-3. Tomadas de área seca ficarão em circuitos diferentes das tomadas de área molhada;
-4. Cargas acima de 10A ficarão em circuito exclusivo.
-
-Componentes já atribuídos manualmente não são alterados.`}
-          >
-            {dividindo ? "A dividir..." : "🔌 Dividir Circuitos Automaticamente"}
-          </button>
-
-          <button
-            className="btn-dim-global"
-            onClick={dimensionarTodos}
-            disabled={calculatingAll}
-          >
-            {calculatingAll ? "A calcular todos..." : "⚡ Dimensionar Todos os Circuitos"}
-          </button>
-
-          {globalResults && (
+        {/* Resultado do dimensionamento global (pedido na barra superior) */}
+        {resultadoGlobal && (
+          <div className="dim-global-section">
             <div className="dim-global-results">
-              {globalResults.balanceamento?.map((b) => {
+              {resultadoGlobal.balanceamento?.map((b) => {
                 const fases = b.fases_quadro?.length ? b.fases_quadro : ["L1", "L2", "L3"];
                 const monofasico = fases.length === 1;
                 return (
@@ -600,9 +484,9 @@ Componentes já atribuídos manualmente não são alterados.`}
               })}
               <div className="dim-global-summary">
                 <span className="dim-label">Total de circuitos</span>
-                <NixieDisplay value={globalResults.total_circuits} />
+                <NixieDisplay value={resultadoGlobal.total_circuits} />
               </div>
-              {globalResults.results?.map((r) => (
+              {resultadoGlobal.results?.map((r) => (
                 <div key={r.circuito_id} className="dim-global-card">
                   <div className="dim-global-header">
                     <strong>{r.circuito_nome}</strong>
@@ -640,8 +524,8 @@ Componentes já atribuídos manualmente não são alterados.`}
                 </div>
               ))}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
     </div>

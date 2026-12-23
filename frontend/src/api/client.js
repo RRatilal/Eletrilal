@@ -57,6 +57,8 @@ export const api = {
   criarProjeto: (nome) =>
     request("/projects", { method: "POST", body: JSON.stringify({ nome }) }),
   obterProjeto: (id) => request(`/projects/${id}`),
+  atualizarProjeto: (id, dados) =>
+    request(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(dados) }),
   apagarProjeto: (id) => request(`/projects/${id}`, { method: "DELETE" }),
 
   // Geometry
@@ -98,6 +100,10 @@ export const api = {
     request(`/components/${componentId}`, { method: "DELETE" }),
   criarInterruptoresPortas: (projectId) =>
     request(`/projects/${projectId}/components/interruptores-portas`, { method: "POST" }),
+  colocarQuadroAutomatico: (projectId) =>
+    request(`/projects/${projectId}/components/quadro-automatico`, { method: "POST" }),
+  tracarEletrodutosAutomaticos: (projectId) =>
+    request(`/projects/${projectId}/connections/automaticas`, { method: "POST" }),
   gerarComponentesPorDivisao: (projectId) =>
     request(`/projects/${projectId}/components/gerar-por-divisao`, { method: "POST" }),
 
@@ -154,6 +160,14 @@ export const api = {
   apagarRoom: (roomId) =>
     request(`/rooms/${roomId}`, { method: "DELETE" }),
 
+  // Anotações (cotas e textos na planta)
+  listarAnotacoes: (projectId) => request(`/projects/${projectId}/anotacoes`),
+  criarAnotacao: (projectId, anotacao) =>
+    request(`/projects/${projectId}/anotacoes`, { method: "POST", body: JSON.stringify(anotacao) }),
+  atualizarAnotacao: (anotacaoId, dados) =>
+    request(`/anotacoes/${anotacaoId}`, { method: "PATCH", body: JSON.stringify({ dados }) }),
+  apagarAnotacao: (anotacaoId) => request(`/anotacoes/${anotacaoId}`, { method: "DELETE" }),
+
   // Batch deletes (single API call instead of N)
   apagarComponentesBatch: (ids) =>
     request("/components/batch-delete", {
@@ -172,6 +186,9 @@ export const api = {
     }),
   obterFiacaoEletrodutos: (projectId) =>
     request(`/projects/${projectId}/eletrodutos/fiacao`),
+
+  // Orçamento (lista de materiais)
+  obterOrcamento: (projectId) => request(`/projects/${projectId}/orcamento`),
 
   // Export
   exportarDxfUrl: (projectId) => `${BASE_URL}/projects/${projectId}/export/dxf`,

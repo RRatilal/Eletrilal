@@ -15,7 +15,12 @@ from database import get_db
 from dxf_parser import extrair_geometria, exportar_dxf, DXFParseError
 from pdf_exporter import gerar_pdf_projeto
 from pdf_utils import nome_legivel
-from routers.dimensionamento import _compute_dimensioning_readonly
+from routers.dimensionamento import _compute_dimensioning_readonly, _detect_circuit_type
+from electrical.orcamento import calcular_orcamento
+from electrical.phases import tipo_fase_do_quadro
+from electrical.routing import calcular_caminho_circuito
+from pdf_symbols import TIPOS_NOMES
+from pdf_unifilar import _escolher_diferencial, _escolher_disjuntor_geral
 
 router = APIRouter(tags=["export"])
 logger = logging.getLogger(__name__)
@@ -88,6 +93,9 @@ def exportar_projeto_pdf(
     rooms = db.query(models.Room).filter(
         models.Room.project_id == project_id
     ).all()
+    anotacoes = db.query(models.Anotacao).filter(
+        models.Anotacao.project_id == project_id
+    ).all()
 
     geometria = None
     if projeto.dxf_original_path and os.path.exists(projeto.dxf_original_path):
@@ -139,6 +147,7 @@ def exportar_projeto_pdf(
             resultados=resultados,
             config=dados_config,
             quadros=[c for c in componentes if c.tipo in ("quadro", "quadro_parcial")],
+            anotacoes=anotacoes,
         )
     except ValueError as erro:
         db.rollback()
@@ -155,4 +164,32 @@ def exportar_projeto_pdf(
         media_type="application/pdf",
         filename=f"{nome_seguro}_{config.formato.lower()}.pdf",
         background=BackgroundTask(_remover_ficheiro, caminho_saida),
+    )
+
+
+@router.get("/projects/{project_id}/orcamento")
+def obter_orcamento(project_id: int, db: Session = Depends(get_db)):
+    """Lista de materiais do projeto (sem preços: são escritos no orçamento da app)."""
+    projeto = db.query(models.Project).filter(models.Project.id == project_id).first()
+    if not projeto:
+        raise HTTPException(status_code=404, detail="Projeto não encontrado.")
+    componentes = db.query(models.Component).filter(models.Component.project_id == project_id).all()
+    circuitos = db.query(models.Circuit).filter(models.Circuit.project_id == project_id).all()
+    conexoes = db.query(models.Connection).filter(models.Connection.project_id == project_id).all()
+    caminhos = {}
+    if conexoes:
+        ids_existentes_str = {str(c.id) for c in circuitos}
+        for circuito in circuitos:
+            caminhos[circuito.id] = calcular_caminho_circuito(
+                project_id, circuito.id, db,
+                todos_componentes=componentes, conexoes=conexoes, circ=circuito,
+                ids_existentes_str=ids_existentes_str,
+            )
+    return calcular_orcamento(
+        componentes, circuitos, conexoes, caminhos,
+        tipo_de_circuito=_detect_circuit_type,
+        nomes_tipo=TIPOS_NOMES,
+        escolher_disjuntor_geral=_escolher_disjuntor_geral,
+        escolher_diferencial=_escolher_diferencial,
+        tipo_fase_do_quadro=tipo_fase_do_quadro,
     )

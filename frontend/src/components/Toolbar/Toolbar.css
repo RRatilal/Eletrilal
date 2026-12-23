@@ -162,17 +162,9 @@
   flex-shrink: 0;
 }
 
-/* ─── Marca / projeto ───────────────────────────────────────────── */
-.tbar-brand {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  font-size: var(--font-size-sm);
-  margin-left: var(--space-xs);
-}
-
+/* ─── Marca / nome do projeto (editável) ────────────────────────── */
 .brand-wordmark {
+  margin-left: var(--space-xs);
   color: var(--text-tertiary);
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -186,13 +178,34 @@
   opacity: 0.45;
 }
 
-.brand-projeto {
+.tbar-nome-projeto {
+  width: min(240px, 28vw);
+  min-width: 80px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--text-primary);
+  font-family: var(--font-family);
+  font-size: var(--font-size-sm);
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
   text-overflow: ellipsis;
-  max-width: min(240px, 28vw);
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.tbar-nome-projeto:hover:not(:disabled) {
+  border-color: var(--border-subtle);
+}
+
+.tbar-nome-projeto:focus {
+  outline: none;
+  border-color: rgba(255, 166, 43, 0.55);
+  background: var(--bg-tertiary);
+}
+
+.tbar-nome-projeto:disabled {
+  opacity: 0.7;
 }
 
 /* ─── Indicador de autosave ─────────────────────────────────────── */
@@ -222,8 +235,8 @@
 
 /* ─── Responsivo ────────────────────────────────────────────────── */
 @media (max-width: 900px) {
-  .brand-projeto {
-    max-width: 120px;
+  .tbar-nome-projeto {
+    width: 120px;
   }
   .toolbar-minimal {
     gap: var(--space-sm);

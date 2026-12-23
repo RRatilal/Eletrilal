@@ -42,13 +42,43 @@ function renderToolbar(props = {}) {
 }
 
 describe("Toolbar (fila superior — só ícones)", () => {
-  it("mostra apenas marca + nome do projeto como texto visível", () => {
+  it("mostra apenas a marca como texto e o nome do projeto num campo editável", () => {
     renderToolbar();
     const barra = document.querySelector(".toolbar-minimal");
     const visivel = barra.textContent.replace(/\s+/g, " ").trim();
-    // Sem rótulos de texto nos botões: só wordmark, separador e nome do projeto.
-    expect(visivel).toBe("Electrilal/Projeto Teste");
-    expect(visivel).not.toMatch(/Exportar|Carregar|Grelha|3D|Modo/i);
+    // Sem rótulos de texto nos botões: só wordmark e separador; o nome está no campo.
+    expect(visivel).toBe("Electrilal/");
+    expect(screen.getByLabelText("Nome do projeto").value).toBe("Projeto Teste");
+  });
+
+  it("muda o nome do projeto com Enter e cancela com Esc", async () => {
+    const onRenomearProjeto = vi.fn(async () => true);
+    renderToolbar({ onRenomearProjeto });
+    const campo = screen.getByLabelText("Nome do projeto");
+
+    fireEvent.change(campo, { target: { value: "  Moradia T4  " } });
+    fireEvent.keyDown(campo, { key: "Enter" });
+    fireEvent.blur(campo);
+    await vi.waitFor(() => expect(onRenomearProjeto).toHaveBeenCalledWith("Moradia T4"));
+
+    onRenomearProjeto.mockClear();
+    fireEvent.change(campo, { target: { value: "Outro nome" } });
+    fireEvent.keyDown(campo, { key: "Escape" });
+    fireEvent.blur(campo);
+    expect(onRenomearProjeto).not.toHaveBeenCalled();
+    expect(campo.value).toBe("Projeto Teste");
+  });
+
+  it("propaga guardar, desfazer, refazer e apagar", () => {
+    const acoes = {
+      onGuardar: vi.fn(), onDesfazer: vi.fn(), onRefazer: vi.fn(), onApagarSelecao: vi.fn(),
+    };
+    renderToolbar(acoes);
+    fireEvent.click(screen.getByLabelText("Guardar (Ctrl+S)"));
+    fireEvent.click(screen.getByLabelText("Desfazer (Ctrl+Z)"));
+    fireEvent.click(screen.getByLabelText("Refazer (Ctrl+Shift+Z)"));
+    fireEvent.click(screen.getByLabelText("Apagar seleção (Delete)"));
+    for (const fn of Object.values(acoes)) expect(fn).toHaveBeenCalledTimes(1);
   });
 
   it("todos os botões são apenas ícones com data-tip e aria-label", () => {
@@ -102,6 +132,10 @@ describe("ComponentToolbar (fila de desenho — só ícones)", () => {
   it("barra sem texto visível, apenas ícones com data-tip", () => {
     renderComponentBar();
     const barra = document.querySelector(".component-toolbar");
+    // O único texto são os selos "A" das ações automáticas (decorativos, aria-hidden).
+    const selos = Array.from(barra.querySelectorAll(".selo-auto"));
+    expect(selos.every((selo) => selo.getAttribute("aria-hidden") === "true")).toBe(true);
+    selos.forEach((selo) => selo.remove());
     expect(barra.textContent.trim()).toBe("");
     const botoes = Array.from(document.querySelectorAll(".component-toolbar .tbtn"));
     expect(botoes.length).toBeGreaterThanOrEqual(9);
@@ -129,5 +163,45 @@ describe("ComponentToolbar (fila de desenho — só ícones)", () => {
 
     fireEvent.click(screen.getByLabelText("Desenhar fita de LED (polyline)"));
     expect(onToggleModoFitaLed).toHaveBeenCalledTimes(1);
+  });
+
+  it("ações automáticas pela ordem do fluxo, com selo A", () => {
+    const acoesAutomaticas = {
+      emCurso: null,
+      importarDivisoes: vi.fn(), colocarComponentes: vi.fn(), interruptoresNasPortas: vi.fn(),
+      quadroAutomatico: vi.fn(), dividirCircuitos: vi.fn(), dimensionarTodos: vi.fn(),
+      eletrodutosAutomaticos: vi.fn(),
+    };
+    renderComponentBar({ acoesAutomaticas });
+    const autos = Array.from(document.querySelectorAll(".component-toolbar .ctb-auto"));
+    expect(autos.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Importar divisões do DXF",
+      "Colocar componentes nas divisões",
+      "Interruptores junto às portas (DXF)",
+      "Quadro geral no centro de cargas",
+      "Dividir circuitos automaticamente",
+      "Dimensionar todos os circuitos",
+      "Eletrodutos até ao quadro",
+    ]);
+    autos.forEach((b) => fireEvent.click(b));
+    for (const chave of ["importarDivisoes", "colocarComponentes", "interruptoresNasPortas", "quadroAutomatico", "dividirCircuitos", "dimensionarTodos", "eletrodutosAutomaticos"]) {
+      expect(acoesAutomaticas[chave]).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("enquanto uma ação automática corre, as outras ficam bloqueadas", () => {
+    renderComponentBar({
+      acoesAutomaticas: {
+        emCurso: "circuitos",
+        importarDivisoes: vi.fn(), colocarComponentes: vi.fn(), interruptoresNasPortas: vi.fn(),
+        dividirCircuitos: vi.fn(), dimensionarTodos: vi.fn(),
+      },
+    });
+    const autos = Array.from(document.querySelectorAll(".component-toolbar .ctb-auto"));
+    const aCorrer = autos.find((b) => b.getAttribute("aria-busy") === "true");
+    expect(aCorrer.getAttribute("aria-label")).toBe("Dividir circuitos automaticamente");
+    expect(aCorrer.disabled).toBe(false);
+    expect(aCorrer.getAttribute("data-tip")).toBe("A dividir circuitos...");
+    expect(autos.filter((b) => b !== aCorrer).every((b) => b.disabled)).toBe(true);
   });
 });

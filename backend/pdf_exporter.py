@@ -7,6 +7,7 @@ estruturada e todos os elementos gráficos permanecem vectoriais.
 import json
 import math
 
+from reportlab.lib.colors import HexColor
 from reportlab.lib.pagesizes import A4, A3, landscape
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas as PdfCanvas
@@ -136,7 +137,7 @@ def _escala_auto(limite):
     return None, f"ajuste (1:{PONTOS_POR_METRO_1_1 / limite:.0f})"
 
 
-def _desenhar_planta(canvas, geometria, componentes, conexoes, rooms, area_x, area_y, area_w, area_h, denominador, enquadrar=False):
+def _desenhar_planta(canvas, geometria, componentes, conexoes, rooms, area_x, area_y, area_w, area_h, denominador, enquadrar=False, anotacoes=None):
     ponto, escala, limites, limite = _transformacao(
         geometria, componentes, rooms, area_x, area_y, area_w, area_h, denominador, enquadrar
     )
@@ -288,15 +289,66 @@ def _desenhar_planta(canvas, geometria, componentes, conexoes, rooms, area_x, ar
                     canvas.setFont("Helvetica", font_sz)
                     canvas.drawCentredString(label_x, label_y - 1.5, _cortar_texto(texto_comando, 48, tamanho=font_sz))
                 canvas.restoreState()
+    _desenhar_anotacoes(canvas, anotacoes, ponto, escala)
     canvas.restoreState()  # fim do recorte à área da planta
     return escala, limite
+
+
+COR_ANOTACAO = HexColor("#0369a1")
+
+
+def _formatar_metros(valor):
+    return f"{valor:.2f}".replace(".", ",") + " m"
+
+
+def _desenhar_anotacoes(canvas, anotacoes, ponto, escala):
+    """Cotas (linha com traços nas pontas e a medida a meio) e textos livres da planta."""
+    for anotacao in anotacoes or []:
+        tipo = _valor(anotacao, "tipo")
+        dados = _valor(anotacao, "dados") or {}
+        try:
+            if tipo == "cota":
+                x1, y1 = ponto(dados["x1"], dados["y1"])
+                x2, y2 = ponto(dados["x2"], dados["y2"])
+                comprimento_m = math.dist((dados["x1"], dados["y1"]), (dados["x2"], dados["y2"]))
+            elif tipo == "texto":
+                x, y = ponto(dados["x"], dados["y"])
+                texto = str(dados.get("texto") or "")
+                tamanho = max(4.0, float(dados.get("tamanho") or 0.25) * escala)
+            else:
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        canvas.saveState()
+        canvas.setStrokeColor(COR_ANOTACAO)
+        canvas.setFillColor(COR_ANOTACAO)
+        if tipo == "cota":
+            canvas.setLineWidth(0.35)
+            canvas.line(x1, y1, x2, y2)
+            angulo = math.atan2(y2 - y1, x2 - x1)
+            # traço oblíquo a 45° nas pontas (cota de arquitetura)
+            dx, dy = 2.2 * math.cos(angulo + math.pi / 4), 2.2 * math.sin(angulo + math.pi / 4)
+            for px, py in ((x1, y1), (x2, y2)):
+                canvas.line(px - dx, py - dy, px + dx, py + dy)
+            graus = math.degrees(angulo)
+            if graus > 90 or graus <= -90:
+                graus += 180
+            canvas.translate((x1 + x2) / 2, (y1 + y2) / 2)
+            canvas.rotate(graus)
+            canvas.setFont("Helvetica", 5.5)
+            canvas.drawCentredString(0, 1.6, _formatar_metros(comprimento_m))
+        else:
+            canvas.setFont("Helvetica", tamanho)
+            for i, linha in enumerate(texto.splitlines() or [""]):
+                canvas.drawString(x, y - tamanho * (i + 1), linha)
+        canvas.restoreState()
 
 
 def _tamanho_pagina(formato):
     return landscape(A3 if str(formato).upper() == "A3" else A4)
 
 
-def gerar_pdf_projeto(caminho_saida, projeto, geometria=None, componentes=None, circuitos=None, conexoes=None, rooms=None, resultados=None, config=None, quadros=None):
+def gerar_pdf_projeto(caminho_saida, projeto, geometria=None, componentes=None, circuitos=None, conexoes=None, rooms=None, resultados=None, config=None, quadros=None, anotacoes=None):
     """Gera o PDF completo e devolve o caminho do ficheiro criado.
 
     ``resultados`` é um dicionário indexado por ``circuit_id`` com o retorno
@@ -353,7 +405,7 @@ def gerar_pdf_projeto(caminho_saida, projeto, geometria=None, componentes=None, 
             escala_texto = f"ajuste (1:{denominador_real:.0f})"
         else:
             escala_texto = f"1:{_numero_curto(denominador)}"
-    _desenhar_planta(canvas, geometria, componentes, conexoes, rooms, planta_x, planta_y, planta_w, planta_h, denominador, enquadrar)
+    _desenhar_planta(canvas, geometria, componentes, conexoes, rooms, planta_x, planta_y, planta_w, planta_h, denominador, enquadrar, anotacoes)
     canvas.setLineWidth(0.45)
     canvas.rect(planta_x, planta_y, planta_w, planta_h, stroke=1, fill=0)
     canvas.setFont("Helvetica", 6)

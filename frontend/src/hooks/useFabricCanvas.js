@@ -20,6 +20,7 @@ import {
   queryWallLinesGrid,
 } from "./useMagneticSnap";
 import { drawDynamicGrid, drawDxfGeometry, drawFiacaoTicks } from "./useDxfRenderer";
+import { drawRotulosCircuito } from "./circuitLabelsRenderer";
 import { useFloorPlanRenderer } from "./useFloorPlanRenderer";
 
 // Re-exportar constantes e utilitários para compatibilidade
@@ -41,6 +42,7 @@ export function useFabricCanvas(canvasElRef, containerRef) {
   const gridVisibleRef = useRef(true);
   const fiacaoRef = useRef(null);          // dados de /eletrodutos/fiacao, indexados por connection_id
   const fiacaoVisivelRef = useRef(false);  // toggle de visibilidade da fiação
+  const rotulosCircuitoRef = useRef(null);  // { componentId: { texto, cor } } ou null (ocultos)
 
   // Refs partilhados com sub-hooks
   const geometriaRef = useRef(null);
@@ -108,6 +110,7 @@ export function useFabricCanvas(canvasElRef, containerRef) {
       drawDynamicGrid(canvas, gridVisibleRef);
       drawDxfGeometry(canvas, geometriaRef, floorPlanGroupRef, floorPlanClipRectRef);
       drawFiacaoTicks(canvas, fiacaoRef, fiacaoVisivelRef);
+      drawRotulosCircuito(canvas, rotulosCircuitoRef);
     });
 
     // Zoom (scroll)
@@ -307,9 +310,16 @@ export function useFabricCanvas(canvasElRef, containerRef) {
     fabricCanvasRef.current?.requestRenderAll();
   }, [limparRenderer, fabricCanvasRef]);
 
+  /** Mostra (mapa componentId → {texto, cor}) ou oculta (null) os números dos circuitos. */
+  const definirRotulosCircuito = useCallback((rotulos) => {
+    rotulosCircuitoRef.current = rotulos;
+    fabricCanvasRef.current?.requestRenderAll();
+  }, []);
+
   return {
     fabricCanvasRef,
     pronto,
+    definirRotulosCircuito,
     desenharGeometria,
     desenharComponente,
     desenharFitaLed,

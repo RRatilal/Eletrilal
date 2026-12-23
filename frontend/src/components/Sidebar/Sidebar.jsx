@@ -64,6 +64,7 @@ const LABELS_TIPO = {
   interruptor_bipolar: "Interruptor Bipolar",
 
   quadro: "Quadro Geral",
+  contador: "Contador de energia",
 };
 
 const COLORS_CATEGORIA = {
@@ -73,6 +74,7 @@ const COLORS_CATEGORIA = {
   telecom: "var(--color-telecom)",
   passagem: "var(--color-passagem)",
   quadro: "var(--color-quadro)",
+  contador: "var(--color-quadro)",
   outro: "var(--accent-primary)",
 };
 
@@ -290,8 +292,6 @@ export default function Sidebar({
   confirmarCalibracao,
   desativarFerramenta,
   escalaAtual,
-  onImportarDivisoesDxf,
-  onInterruptoresDasPortas,
 }) {
   function renderConteudo() {
     // Se uma ferramenta da planta está ativa, mostrar PainelPlanta sempre
@@ -309,8 +309,6 @@ export default function Sidebar({
           confirmarCalibracao={confirmarCalibracao}
           desativarFerramenta={desativarFerramenta}
           escalaAtual={escalaAtual}
-          onImportarDivisoesDxf={onImportarDivisoesDxf}
-          onInterruptoresDasPortas={onInterruptoresDasPortas}
         />
       );
     }
@@ -332,8 +330,6 @@ export default function Sidebar({
           confirmarCalibracao={confirmarCalibracao}
           desativarFerramenta={desativarFerramenta}
           escalaAtual={escalaAtual}
-          onImportarDivisoesDxf={onImportarDivisoesDxf}
-          onInterruptoresDasPortas={onInterruptoresDasPortas}
         />
       );
     }

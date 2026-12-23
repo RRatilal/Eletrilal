@@ -10,6 +10,8 @@ from shapely.geometry import shape
 TipoComponente = Literal[
     # Originais
     "tomada", "interruptor", "lampada", "quadro", "quadro_parcial",
+    # Entrada de energia
+    "contador",
     # Lâmpadas
     "lampada_simples", "lampada_arandela", "lampada_spot", "lampada_tubular", "lampada_led", "lampada_led_fita", "lampada_pendente", "lampada_jardim",
     # Tomadas
@@ -55,6 +57,15 @@ def _validar_poligono_geojson(valor: Optional[str]) -> Optional[str]:
 
 # ---------- Project ----------
 class ProjectCreate(BaseModel):
+    nome: str = Field(..., min_length=1, max_length=255)
+
+    @field_validator("nome")
+    @classmethod
+    def validar_nome(cls, v: str) -> str:
+        return _validar_nome_nao_vazio(v)
+
+
+class ProjectUpdate(BaseModel):
     nome: str = Field(..., min_length=1, max_length=255)
 
     @field_validator("nome")
@@ -312,3 +323,64 @@ class ExportPdfRequest(BaseModel):
         except ValueError as erro:
             raise ValueError("A data deve estar no formato DD/MM/AAAA.") from erro
         return valor
+
+
+# ---------- Anotações (cotas e textos na planta) ----------
+TipoAnotacao = Literal["cota", "texto"]
+TAMANHO_TEXTO_PADRAO_M = 0.25
+
+
+def _validar_dados_anotacao(tipo: str, dados: dict) -> dict:
+    if not isinstance(dados, dict):
+        raise ValueError("dados deve ser um objeto.")
+
+    def numero(chave):
+        try:
+            valor = float(dados[chave])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"dados.{chave} tem de ser um número.")
+        if valor != valor or abs(valor) > 1e6:
+            raise ValueError(f"dados.{chave} fora dos limites.")
+        return valor
+
+    if tipo == "cota":
+        limpos = {k: numero(k) for k in ("x1", "y1", "x2", "y2")}
+        if abs(limpos["x2"] - limpos["x1"]) + abs(limpos["y2"] - limpos["y1"]) < 1e-6:
+            raise ValueError("A cota precisa de dois pontos diferentes.")
+        return limpos
+    texto = str(dados.get("texto") or "").strip()
+    if not texto:
+        raise ValueError("O texto não pode ser vazio.")
+    if len(texto) > 500:
+        raise ValueError("O texto tem no máximo 500 caracteres.")
+    tamanho = dados.get("tamanho", TAMANHO_TEXTO_PADRAO_M)
+    try:
+        tamanho = float(tamanho)
+    except (TypeError, ValueError):
+        tamanho = TAMANHO_TEXTO_PADRAO_M
+    return {"x": numero("x"), "y": numero("y"), "texto": texto, "tamanho": min(max(tamanho, 0.05), 5.0)}
+
+
+class AnotacaoCreate(BaseModel):
+    tipo: TipoAnotacao
+    dados: dict
+
+    @field_validator("dados")
+    @classmethod
+    def validar_dados(cls, v, info):
+        tipo = info.data.get("tipo")
+        if tipo is None:
+            return v
+        return _validar_dados_anotacao(tipo, v)
+
+
+class AnotacaoUpdate(BaseModel):
+    dados: dict
+
+
+class AnotacaoOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    project_id: int
+    tipo: TipoAnotacao
+    dados: dict

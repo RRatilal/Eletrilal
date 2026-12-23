@@ -1,0 +1,88 @@
+/* Legenda dos circuitos — canto inferior esquerdo da planta */
+.legenda-circuitos {
+  position: fixed;
+  left: 12px;
+  bottom: 64px;
+  z-index: 90;
+  width: 250px;
+  max-height: 45vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-dropdown);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  color: var(--text-primary);
+  font-family: var(--font-family);
+  font-size: var(--font-size-xs);
+}
+
+.legenda-cabecalho {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.legenda-fechar {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.legenda-fechar:hover {
+  color: var(--text-primary);
+}
+
+.legenda-lista {
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.legenda-lista li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+}
+
+.legenda-numero {
+  min-width: 20px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  color: #0b0f14;
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+.legenda-nome {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.legenda-pontos {
+  color: var(--text-tertiary);
+  font-family: "Spline Sans Mono", monospace;
+}
+
+.legenda-vazia {
+  margin: 0;
+  padding: 8px 10px 10px;
+  color: var(--text-secondary);
+}
