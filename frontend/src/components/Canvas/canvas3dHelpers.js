@@ -100,7 +100,8 @@ export function getComponentGeometry(c, overrideY) {
         const caboGeom = new THREE.CylinderGeometry(0.003, 0.003, alturaCabo, 8);
         const caboMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
         extraMesh = new THREE.Mesh(caboGeom, caboMat);
-        extraMesh.position.set(c.x, yAlt + alturaCabo / 2, c.y);
+        // Do topo do pendente até ao teto: centro do cabo acima do centro da lâmpada
+        extraMesh.userData.deslocamento = new THREE.Vector3(0, alturaCabo / 2, 0);
       }
     } else if (c.tipo === "lampada_arandela") {
       geom = new THREE.SphereGeometry(0.05, 16, 16);
@@ -108,7 +109,8 @@ export function getComponentGeometry(c, overrideY) {
       hasteGeom.rotateZ(Math.PI / 2);
       const hasteMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
       extraMesh = new THREE.Mesh(hasteGeom, hasteMat);
-      extraMesh.position.set(c.x - 0.04, yAlt, c.y);
+      // Braço entre a esfera e a parede (no referencial do componente, antes da rotação)
+      extraMesh.userData.deslocamento = new THREE.Vector3(-0.04, 0, 0);
     } else if (c.tipo === "lampada_spot") {
       geom = new THREE.CylinderGeometry(0.05, 0.05, 0.01, 16);
     } else if (c.tipo === "lampada_jardim") {
@@ -189,6 +191,16 @@ export function getComponentPosition3D(c, yFinal) {
   }
 
   return { posX, posY: yFinal || ALTURAS[c.tipo] || ALTURAS.outro, posZ };
+}
+
+const EIXO_Y = new THREE.Vector3(0, 1, 0);
+
+/** Põe a peça extra (cabo do pendente, braço da arandela) junto ao componente, com o seu deslocamento. */
+export function posicionarExtra(extraMesh, posX, posY, posZ, rotRad) {
+  extraMesh.position.set(posX, posY, posZ);
+  extraMesh.rotation.y = -rotRad;
+  const deslocamento = extraMesh.userData?.deslocamento;
+  if (deslocamento) extraMesh.position.add(deslocamento.clone().applyAxisAngle(EIXO_Y, -rotRad));
 }
 
 export function getGeometryGroupKey(geom, cor) {

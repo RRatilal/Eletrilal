@@ -11,18 +11,53 @@ import {
   BLOOM_LAYER,
   getGlowTexture,
   getLedStripTexture,
+  ALTURAS,
   getComponentGeometry,
   getComponentPosition3D,
   getGeometryGroupKey,
+  posicionarExtra,
   disposeScene,
   disposeTextureCaches,
   pointToSegmentDistSq,
 } from "./canvas3dHelpers";
 import { construirConexoes3D } from "./canvas3dConduits";
+import { arestasDaRoom, lajeDaRoom, prepararRooms, roomEm } from "./canvas3dRooms";
+import { classificarCamada } from "../../utils/camadasDxf";
+import PeDireitoDivisoes from "./PeDireitoDivisoes";
+import CamadasDxf3D from "./CamadasDxf3D";
 import "./Canvas3D.css";
 
+/** O valor só muda depois de `ms` sem alterações (escrever "3,2" num campo refaz a cena uma vez). */
+function useValorAdiado(valor, ms) {
+  const [adiado, setAdiado] = useState(valor);
+  useEffect(() => {
+    const t = setTimeout(() => setAdiado(valor), ms);
+    return () => clearTimeout(t);
+  }, [valor, ms]);
+  return adiado;
+}
+
+// Escolhas da vista 3D (tipo/altura das camadas, pé-direito) guardadas por projeto, neste browser.
+const chave3d = (projectId) => `electrilal_3d_${projectId}`;
+function ler3d(projectId) {
+  if (!projectId) return {};
+  try {
+    return JSON.parse(localStorage.getItem(chave3d(projectId)) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+function gravar3d(projectId, dados) {
+  if (!projectId) return;
+  try {
+    localStorage.setItem(chave3d(projectId), JSON.stringify(dados));
+  } catch {
+    // localStorage indisponível: as escolhas valem só nesta sessão
+  }
+}
+
 export default function Canvas3D({
-  geometria, componentes, conexoes, circuitos = [], rooms = [], onClose,
+  geometria, componentes, conexoes, circuitos = [], rooms = [], onClose, projectId = null,
 }) {
   const containerRef = useRef(null);
   const canvasRef = useRef(null);
@@ -53,8 +88,11 @@ export default function Canvas3D({
   const tetoOpacidadeRef = useRef(0.3);
   const tetoMeshesRef = useRef([]);
   const tetoMatRef = useRef(null);   // material partilhado para todas as placas de teto
-  const [alturasPorRoom, setAlturasPorRoom] = useState({});
-  const [alturasPorCamada, setAlturasPorCamada] = useState({});
+  const [alturasPorRoom, setAlturasPorRoom] = useState(() => ler3d(projectId).alturasDivisao || {});
+  const [alturasPorCamada, setAlturasPorCamada] = useState(() => ler3d(projectId).alturasCamada || {});
+  // A cena usa as alturas com um pequeno atraso; os campos mostram o valor imediato
+  const alturasRoomCena = useValorAdiado(alturasPorRoom, 350);
+  const alturasCamadaCena = useValorAdiado(alturasPorCamada, 350);
 
   // Refs para objetos Three.js que precisam de disposal
   const sceneObjectsRef = useRef([]);
@@ -62,6 +100,7 @@ export default function Canvas3D({
   const materialsRef = useRef([]);
   const conduitMeshesRef = useRef([]);  // Meshes de condutos para controlo de visibilidade
   const wallOpacityRef = useRef(0.3);  // Espelho do wallOpacity para evitar stale closure
+  const wallMaterialsRef = useRef([]); // Só os materiais de parede, peitoril e verga (slider de opacidade)
 
   // Refs para o loop de render
   const rendererRef = useRef(null);
@@ -90,7 +129,7 @@ export default function Canvas3D({
   const nonBloomMeshesRef = useRef([]);   // Meshes sem bloom layer (para swap rápido)
   const hasBloomObjectsRef = useRef(false); // Flag: há objetos com bloom?
   // ─── PointLights dinâmicas por distância à câmara (max 12) ──────────────
-  const lampStateMapRef = useRef(new Map()); // Mapa lampId → { pointLight, isOn, hasPower, ... }
+  const lampStateMapRef = useRef(new Map()); // Mapa lampId → { grupo, indice, luz, isOn, hasPower, ... }
   const updatePointLightsByDistanceRef = useRef(null); // Callback p/ renderLoop
 
   // ─── Lógica de Movimento em 1ª Pessoa com Colisão ─────────────────────────
@@ -235,35 +274,44 @@ export default function Canvas3D({
     }
   }, [updateFirstPersonMovement]);
 
-  // Inicializar configurações de camadas DXF automáticas
+  // Tipo de cada camada: o que o utilizador escolheu antes neste projeto ou, sem isso, a deteção pelo nome
   useEffect(() => {
     if (geometria && geometria.camadas) {
-      const initialConfigs = {};
+      const guardadas = ler3d(projectId).camadas || {};
+      const iniciais = {};
       geometria.camadas.forEach((camada) => {
-        const name = camada.toLowerCase();
-        if (name.includes("wall") || name.includes("parede") || name.includes("alv") || name.includes("masonry") || name.includes("divisoria") || name.includes("structure") || name.includes("pilar") || name.includes("coluna")) {
-          initialConfigs[camada] = "parede";
-        } else if (name.includes("wind") || name.includes("jan") || name === "4" || name === "5") {
-          if (name.includes("door") || name.includes("port")) {
-            initialConfigs[camada] = "porta";
-          } else {
-            initialConfigs[camada] = "janela";
-          }
-        } else if (name.includes("door") || name.includes("port") || name.includes("vao") || name.includes("soleira")) {
-          initialConfigs[camada] = "porta";
-        } else if (name.includes("teto") || name.includes("forro") || name.includes("ceiling") || name.includes("rcp") || name.includes("plafond")) {
-          initialConfigs[camada] = "teto";
-        } else {
-          initialConfigs[camada] = "mobiliario";
-        }
+        iniciais[camada] = guardadas[camada] || classificarCamada(camada);
       });
-      setLayerConfigs(initialConfigs);
+      setLayerConfigs(iniciais);
     }
-  }, [geometria]);
+  }, [geometria, projectId]);
 
-  const handleLayerConfigChange = useCallback((layer, type) => {
-    setLayerConfigs((prev) => ({ ...prev, [layer]: type }));
+  useEffect(() => {
+    if (!projectId || Object.keys(layerConfigs).length === 0) return;
+    gravar3d(projectId, { camadas: layerConfigs, alturasCamada: alturasPorCamada, alturasDivisao: alturasPorRoom });
+  }, [projectId, layerConfigs, alturasPorCamada, alturasPorRoom]);
+
+  const mudarTipoCamadas = useCallback((camadas, tipo) => {
+    setLayerConfigs((prev) => {
+      const novo = { ...prev };
+      camadas.forEach((c) => { novo[c] = tipo; });
+      return novo;
+    });
   }, []);
+
+  const mudarAlturaCamadas = useCallback((camadas, valor) => {
+    setAlturasPorCamada((prev) => {
+      const novo = { ...prev };
+      camadas.forEach((c) => { novo[c] = valor; });
+      return novo;
+    });
+  }, []);
+
+  const reporCamadas = useCallback(() => {
+    if (!geometria?.camadas) return;
+    setLayerConfigs(Object.fromEntries(geometria.camadas.map((c) => [c, classificarCamada(c)])));
+    setAlturasPorCamada({});
+  }, [geometria]);
 
   // ─── Efeito principal de render 3D ────────────────────────────────────────
   useEffect(() => {
@@ -355,6 +403,7 @@ export default function Canvas3D({
     });
     fpsControls.addEventListener("unlock", () => {
       setIsLocked(false);
+      keysPressedRef.current = {};
       requestRender();
     });
     fpsControls.addEventListener("change", () => {
@@ -384,9 +433,15 @@ export default function Canvas3D({
       }
     };
 
+    // Sem isto, uma tecla largada fora da janela (alt-tab) fica "presa" e a câmara anda sozinha
+    const handleBlur = () => { keysPressedRef.current = {}; };
+    const handleVisibility = () => { if (document.hidden) keysPressedRef.current = {}; };
+
     const domElem = renderer.domElement;
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleBlur);
+    document.addEventListener("visibilitychange", handleVisibility);
     domElem.addEventListener("click", handleCanvasClick);
 
     // 3. Luzes (Dia vs Noite)
@@ -414,18 +469,13 @@ export default function Canvas3D({
     // 4. Determinar centro e limites (com Z = -Y)
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
 
-    rooms.forEach((r) => {
-      try {
-        const geojson = JSON.parse(r.poligono_geojson);
-        if (geojson.coordinates && geojson.coordinates[0]) {
-          geojson.coordinates[0].forEach((pt) => {
-            minX = Math.min(minX, pt[0]);
-            maxX = Math.max(maxX, pt[0]);
-            minZ = Math.min(minZ, -pt[1]);
-            maxZ = Math.max(maxZ, -pt[1]);
-          });
-        }
-      } catch { }
+    // Divisões como polígonos (as importadas do DXF não são retângulos), calculadas uma vez
+    const roomsPreparadas = prepararRooms(rooms);
+    roomsPreparadas.forEach(({ caixa }) => {
+      minX = Math.min(minX, caixa.minX);
+      maxX = Math.max(maxX, caixa.maxX);
+      minZ = Math.min(minZ, -caixa.maxY);
+      maxZ = Math.max(maxZ, -caixa.minY);
     });
 
     if (geometria) {
@@ -481,6 +531,7 @@ export default function Canvas3D({
     // ─── Recolher materiais para controlo de opacidade ──────────────────────
     const trackedMaterials = [];
     materialsRef.current = trackedMaterials;
+    wallMaterialsRef.current = [];
 
     // Variáveis de teto DXF e paredes (preenchidas dentro do bloco geometria, usadas na secção 7b)
     const tetoLinePoints = [];
@@ -492,25 +543,9 @@ export default function Canvas3D({
     let maxWallHeight = 2.8;
     // Helpers para pé-direito e divisão por coordenada
     const altParede_teto = 2.8; // altura padrão do pé-direito
-    const getAltTeto = (roomId) => (alturasPorRoom && alturasPorRoom[roomId]) || altParede_teto;
+    const getAltTeto = (roomId) => (alturasRoomCena && alturasRoomCena[roomId]) || altParede_teto;
 
-    const getRoomParaComponente = (cx, cy) => {
-      for (const room of (rooms || [])) {
-        try {
-          const geojson = JSON.parse(room.poligono_geojson);
-          if (!geojson.coordinates || !geojson.coordinates[0]) continue;
-          const coords = geojson.coordinates[0];
-          const rx0 = coords[0][0], ry0 = coords[0][1];
-          const rx1 = coords[2][0], ry1 = coords[2][1];
-          const rMinX = Math.min(rx0, rx1), rMaxX = Math.max(rx0, rx1);
-          const rMinY = Math.min(ry0, ry1), rMaxY = Math.max(ry0, ry1);
-          if (cx >= rMinX && cx <= rMaxX && cy >= rMinY && cy <= rMaxY) {
-            return room;
-          }
-        } catch { }
-      }
-      return null;
-    };
+    const getRoomParaComponente = (cx, cy) => roomEm(roomsPreparadas, cx, cy);
 
     // ─── 6. Geometria DXF ───────────────────────────────────────────────────
     if (geometria) {
@@ -523,6 +558,7 @@ export default function Canvas3D({
         transparent: true, opacity: wallOpacityRef.current, side: THREE.DoubleSide,
       });
       trackedMaterials.push(dxfWallMat);
+      wallMaterialsRef.current.push(dxfWallMat);
 
       const glassMat = new THREE.MeshStandardMaterial({
         color: 0x38bdf8, roughness: 0.1, metalness: 0.9,
@@ -532,12 +568,17 @@ export default function Canvas3D({
 
       const linesForAnalysis = [];
 
+      // Camadas "ignorar" (cotas, zonas, linhas ocultas…) não entram no 3D
+      const ignorada = (layer) => layerConfigs[layer] === "ignorar";
+
       (geometria.linhas || []).forEach((l) => {
+        if (ignorada(l.layer)) return;
         linesForAnalysis.push({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, layer: l.layer });
       });
 
       (geometria.polilinhas || []).forEach((poli) => {
         if (!poli.pontos || poli.pontos.length < 2) return;
+        if (ignorada(poli.layer)) return;
         for (let j = 0; j < poli.pontos.length - 1; j++) {
           linesForAnalysis.push({
             x1: poli.pontos[j].x, y1: poli.pontos[j].y,
@@ -552,35 +593,37 @@ export default function Canvas3D({
         }
       });
 
-      // Heurística de janelas
+      // Heurística de vãos: nas camadas classificadas como porta ou janela, duas linhas
+      // paralelas a menos de 35 cm (as faces da caixilharia) formam um vão. Só a
+      // primeira do par gera peitoril/verga/vidro; a parceira é marcada para não duplicar.
+      // Compara apenas as linhas candidatas (não todas as linhas da planta).
+      const ehCamadaVao = (layer) => {
+        const tipo = layerConfigs[layer];
+        return tipo === "porta" || tipo === "janela";
+      };
       const isWindowLine = new Array(linesForAnalysis.length).fill(false);
+      const isWindowPartner = new Array(linesForAnalysis.length).fill(false);
+      const candidatosVao = [];
       for (let i = 0; i < linesForAnalysis.length; i++) {
-        const l1 = linesForAnalysis[i];
-        const name1 = (l1.layer || "").toLowerCase();
-        const ehCamadaVao = name1.includes("door") || name1.includes("wind") || name1 === "4" || name1 === "5";
-        if (!ehCamadaVao) continue;
-
-        const dx1 = l1.x2 - l1.x1, dy1 = l1.y2 - l1.y1;
-        const len1 = Math.sqrt(dx1 * dx1 + dy1 * dy1);
-        if (len1 < 0.3 || len1 > 2.4) continue;
-        const ux1 = dx1 / len1, uy1 = dy1 / len1;
-
-        for (let k = i + 1; k < linesForAnalysis.length; k++) {
-          const l2 = linesForAnalysis[k];
-          const name2 = (l2.layer || "").toLowerCase();
-          if (!(name2.includes("door") || name2.includes("wind") || name2 === "4" || name2 === "5")) continue;
-
-          const dx2 = l2.x2 - l2.x1, dy2 = l2.y2 - l2.y1;
-          const len2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
-          if (len2 < 0.3 || len2 > 2.4) continue;
-          const ux2 = dx2 / len2, uy2 = dy2 / len2;
-
-          if (Math.abs(ux1 * ux2 + uy1 * uy2) < 0.98) continue;
-          const mx = (l1.x1 + l1.x2) / 2, my = (l1.y1 + l1.y2) / 2;
-          const dist = Math.abs((l2.x2 - l2.x1) * (l2.y1 - my) - (l2.x1 - mx) * (l2.y2 - l2.y1)) / len2;
+        const l = linesForAnalysis[i];
+        if (!ehCamadaVao(l.layer)) continue;
+        const dx = l.x2 - l.x1, dy = l.y2 - l.y1;
+        const len = Math.sqrt(dx * dx + dy * dy);
+        if (len < 0.3 || len > 2.4) continue;
+        candidatosVao.push({ i, l, len, ux: dx / len, uy: dy / len });
+      }
+      for (let a = 0; a < candidatosVao.length; a++) {
+        const c1 = candidatosVao[a];
+        if (isWindowPartner[c1.i]) continue;
+        const mx = (c1.l.x1 + c1.l.x2) / 2, my = (c1.l.y1 + c1.l.y2) / 2;
+        for (let b = a + 1; b < candidatosVao.length; b++) {
+          const c2 = candidatosVao[b];
+          if (Math.abs(c1.ux * c2.ux + c1.uy * c2.uy) < 0.98) continue;
+          const l2 = c2.l;
+          const dist = Math.abs((l2.x2 - l2.x1) * (l2.y1 - my) - (l2.x1 - mx) * (l2.y2 - l2.y1)) / c2.len;
           if (dist > 0.02 && dist < 0.35) {
-            isWindowLine[i] = true;
-            isWindowLine[k] = true;
+            isWindowLine[c1.i] = true;
+            if (!isWindowLine[c2.i]) isWindowPartner[c2.i] = true;
           }
         }
       }
@@ -620,8 +663,16 @@ export default function Canvas3D({
         }
 
         // Usar o maior gap entre X e Z, se for significativo (> 20% da dimensão total)
-        const rangeX = Math.max(...midXvals) - Math.min(...midXvals);
-        const rangeZ = Math.max(...midZvals) - Math.min(...midZvals);
+        // Sem Math.max(...array): com dezenas de milhares de linhas passa o limite de argumentos
+        let minMidX = Infinity, maxMidX = -Infinity, minMidZ = Infinity, maxMidZ = -Infinity;
+        for (let i = 0; i < midXvals.length; i++) {
+          if (midXvals[i] < minMidX) minMidX = midXvals[i];
+          if (midXvals[i] > maxMidX) maxMidX = midXvals[i];
+          if (midZvals[i] < minMidZ) minMidZ = midZvals[i];
+          if (midZvals[i] > maxMidZ) maxMidZ = midZvals[i];
+        }
+        const rangeX = maxMidX - minMidX;
+        const rangeZ = maxMidZ - minMidZ;
         const useX = maxGapX >= maxGapZ;
         const maxGap = useX ? maxGapX : maxGapZ;
         const gapSplit = useX ? gapSplitX : gapSplitZ;
@@ -650,22 +701,27 @@ export default function Canvas3D({
             ceilingIsLeft = compMidVal >= gapSplit;
           }
 
-          if (rooms.length > 0) {
+          if (roomsPreparadas.length > 0) {
             let roomMidSum = 0;
-            rooms.forEach((r) => {
-              try {
-                const geojson = JSON.parse(r.poligono_geojson);
-                const coords = geojson.coordinates[0];
-                if (useX) roomMidSum += (coords[0][0] + coords[2][0]) / 2;
-                else roomMidSum += (-coords[0][1] + -coords[2][1]) / 2;
-              } catch { }
+            roomsPreparadas.forEach(({ caixa }) => {
+              if (useX) roomMidSum += (caixa.minX + caixa.maxX) / 2;
+              else roomMidSum += -(caixa.minY + caixa.maxY) / 2;
             });
-            const roomMidVal = roomMidSum / rooms.length;
+            const roomMidVal = roomMidSum / roomsPreparadas.length;
             ceilingIsLeft = roomMidVal >= gapSplit;
           }
 
+          // Um bloco com divisões ou componentes é planta (ex.: moradia + anexo separados),
+          // não uma planta de teto desenhada ao lado: nesse caso não se marca nada.
+          const ladoDoTeto = (v) => (ceilingIsLeft ? v < gapSplit : v >= gapSplit);
+          const tetoTemConteudo =
+            (componentes || []).some((c) => ladoDoTeto(useX ? c.x : -c.y)) ||
+            roomsPreparadas.some(({ caixa }) =>
+              ladoDoTeto(useX ? (caixa.minX + caixa.maxX) / 2 : -(caixa.minY + caixa.maxY) / 2)
+            );
+
           // Marcar linhas do cluster teto
-          for (let i = 0; i < linesForAnalysis.length; i++) {
+          for (let i = 0; !tetoTemConteudo && i < linesForAnalysis.length; i++) {
             const isCeilingCluster = ceilingIsLeft
               ? midVals[i] < gapSplit
               : midVals[i] >= gapSplit;
@@ -674,7 +730,9 @@ export default function Canvas3D({
             }
           }
 
-          console.log(`[Canvas3D] Planta de teto detectada: ${isCeilingLine.filter(Boolean).length} linhas (gap=${maxGap.toFixed(0)} em ${useX ? 'X' : 'Z'})`);
+          if (!tetoTemConteudo) {
+            console.log(`[Canvas3D] Planta de teto detectada: ${isCeilingLine.filter(Boolean).length} linhas (gap=${maxGap.toFixed(0)} em ${useX ? 'X' : 'Z'})`);
+          }
         }
       }
 
@@ -718,9 +776,9 @@ export default function Canvas3D({
 
         if (config === "parede") {
           wallsToCreate.push(lineItem);
-        } else if (config === "janela") {
-          sillsToCreate.push(lineItem); headersToCreate.push(lineItem); glassesToCreate.push(lineItem);
-        } else if (config === "porta" && isWindowLine[index]) {
+        } else if (isWindowPartner[index]) {
+          // segunda face de um vão já criado pela linha parceira
+        } else if (config === "janela" || (config === "porta" && isWindowLine[index])) {
           sillsToCreate.push(lineItem); headersToCreate.push(lineItem); glassesToCreate.push(lineItem);
         }
       });
@@ -748,7 +806,7 @@ export default function Canvas3D({
           const midX = (w.x1 + w.x2) / 2;
           const midZ = (w.z1 + w.z2) / 2;
           const room = getRoomParaComponente(midX, -midZ);
-          const customLayerH = w.layer ? alturasPorCamada[w.layer] : null;
+          const customLayerH = w.layer ? alturasCamadaCena[w.layer] : null;
           const hWall = customLayerH != null ? customLayerH : (room ? getAltTeto(room.id) : altParede);
           if (hWall > maxWallHeight) maxWallHeight = hWall;
 
@@ -862,18 +920,15 @@ export default function Canvas3D({
       transparent: true, opacity: wallOpacityRef.current, side: THREE.DoubleSide,
     });
     trackedMaterials.push(roomWallMat);
+    wallMaterialsRef.current.push(roomWallMat);
 
-    rooms.forEach((room) => {
+    // Paredes desenhadas a partir das divisões só quando o DXF não traz paredes:
+    // com paredes do DXF, os contornos das divisões (que atravessam os vãos das
+    // portas) duplicavam-nas e fechavam as passagens.
+    const paredesDasDivisoes = wallsToCreate.length === 0;
+    const yEixo = new THREE.Vector3(0, 1, 0);
+    roomsPreparadas.forEach(({ room, anel }) => {
       try {
-        const geojson = JSON.parse(room.poligono_geojson);
-        if (!geojson.coordinates || !geojson.coordinates[0]) return;
-        const coords = geojson.coordinates[0];
-        const rx0 = coords[0][0], rz0 = -coords[0][1];
-        const rx1 = coords[2][0], rz1 = -coords[2][1];
-        const rleft = Math.min(rx0, rx1), rz_min = Math.min(rz0, rz1);
-        const rw = Math.abs(rx1 - rx0), rh = Math.abs(rz1 - rz0);
-        if (rw <= 0.1 || rh <= 0.1) return;
-
         const nome_lower = (room.nome || "").toLowerCase();
         let colorHex = 0x4b5563;
         if (nome_lower.includes("quarto") || nome_lower.includes("suite")) colorHex = 0x4f46e5;
@@ -883,46 +938,30 @@ export default function Canvas3D({
         else if (nome_lower.includes("varanda") || nome_lower.includes("terraço")) colorHex = 0x84cc16;
         else if (nome_lower.includes("corredor") || nome_lower.includes("hall")) colorHex = 0x64748b;
 
-        const floorGeom = new THREE.BoxGeometry(rw, 0.05, rh);
+        // Piso com a forma da divisão (0,05 m de espessura, por baixo do nível 0)
+        const floorGeom = lajeDaRoom(anel, 0.05);
         const floorMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.8, metalness: 0.1 });
+        trackedMaterials.push(floorMat);
         const floorMesh = new THREE.Mesh(floorGeom, floorMat);
-        floorMesh.position.set(rleft + rw / 2, -0.025, rz_min + rh / 2);
-        // receiveShadow removido: shadowMap desligado para performance
+        floorMesh.position.y = -0.05;
         scene.add(floorMesh);
         sceneObjectsRef.current.push(floorMesh);
         geometriesRef.current.push(floorGeom);
 
+        if (!paredesDasDivisoes) return;
         const esp = 0.12, altP = getAltTeto(room.id);
-
-        // Criar geometrias de parede para merge posterior
-        const wLeft = new THREE.BoxGeometry(esp, altP, rh);
-        const wRight = new THREE.BoxGeometry(esp, altP, rh);
-        const wBottom = new THREE.BoxGeometry(rw, altP, esp);
-        const wTop = new THREE.BoxGeometry(rw, altP, esp);
-
-        // Aplicar transformações a cada geometria (transladar para a posição final)
-        const matrix4 = new THREE.Matrix4();
-        const pos = new THREE.Vector3();
-
-        pos.set(rleft + esp / 2, altP / 2, rz_min + rh / 2);
-        matrix4.makeTranslation(pos.x, pos.y, pos.z);
-        wLeft.applyMatrix4(matrix4);
-
-        pos.set(rleft + rw - esp / 2, altP / 2, rz_min + rh / 2);
-        matrix4.makeTranslation(pos.x, pos.y, pos.z);
-        wRight.applyMatrix4(matrix4);
-
-        pos.set(rleft + rw / 2, altP / 2, rz_min + esp / 2);
-        matrix4.makeTranslation(pos.x, pos.y, pos.z);
-        wBottom.applyMatrix4(matrix4);
-
-        pos.set(rleft + rw / 2, altP / 2, rz_min + rh - esp / 2);
-        matrix4.makeTranslation(pos.x, pos.y, pos.z);
-        wTop.applyMatrix4(matrix4);
-
-        roomWallGeometries.push(wLeft, wRight, wBottom, wTop);
-        geometriesRef.current.push(wLeft, wRight, wBottom, wTop);
-
+        const matriz = new THREE.Matrix4();
+        const rot = new THREE.Quaternion();
+        arestasDaRoom(anel).forEach((a) => {
+          const parede = new THREE.BoxGeometry(a.len, altP, esp);
+          rot.setFromAxisAngle(yEixo, -a.angle);
+          matriz.compose(
+            new THREE.Vector3((a.x1 + a.x2) / 2, altP / 2, (a.z1 + a.z2) / 2), rot, new THREE.Vector3(1, 1, 1)
+          );
+          parede.applyMatrix4(matriz);
+          roomWallGeometries.push(parede);
+          geometriesRef.current.push(parede);
+        });
       } catch (e) {
         console.error("Erro ao desenhar divisão 3D:", e);
       }
@@ -948,23 +987,11 @@ export default function Canvas3D({
     floorMinZRef.current = floorMinZ;
     floorMaxZRef.current = floorMaxZ;
 
+    // Colisão em 1.ª pessoa: as mesmas paredes que se veem (DXF ou contornos das divisões)
     const allWalls = [...wallsToCreate];
-    rooms.forEach((room) => {
-      try {
-        const geojson = JSON.parse(room.poligono_geojson);
-        if (!geojson.coordinates || !geojson.coordinates[0]) return;
-        const coords = geojson.coordinates[0];
-        const rx0 = coords[0][0], rz0 = -coords[0][1];
-        const rx1 = coords[2][0], rz1 = -coords[2][1];
-        const rleft = Math.min(rx0, rx1), rz_min = Math.min(rz0, rz1);
-        const rw = Math.abs(rx1 - rx0), rh = Math.abs(rz1 - rz0);
-        if (rw <= 0.1 || rh <= 0.1) return;
-        allWalls.push({ x1: rleft, z1: rz_min, x2: rleft + rw, z2: rz_min });
-        allWalls.push({ x1: rleft + rw, z1: rz_min, x2: rleft + rw, z2: rz_min + rh });
-        allWalls.push({ x1: rleft + rw, z1: rz_min + rh, x2: rleft, z2: rz_min + rh });
-        allWalls.push({ x1: rleft, z1: rz_min, x2: rleft, z2: rz_min + rh });
-      } catch { }
-    });
+    if (paredesDasDivisoes) {
+      roomsPreparadas.forEach(({ anel }) => allWalls.push(...arestasDaRoom(anel)));
+    }
     wallsRef.current = allWalls;
 
     // ─── 7b. Tetos 3D (Rooms + Linhas DXF elevadas com espessura + Polígonos DXF fechados) ──
@@ -983,25 +1010,14 @@ export default function Canvas3D({
     });
     trackedMaterials.push(tetoLineMat);
 
-    // 7b-A: Tetos de Rooms (já estão nas coordenadas correctas)
-    rooms.forEach((room) => {
+    // 7b-A: Tetos das divisões (laje de 0,12 m com a forma da divisão, à altura do pé-direito)
+    roomsPreparadas.forEach(({ room, anel }) => {
       try {
-        const geojson = JSON.parse(room.poligono_geojson);
-        if (!geojson.coordinates || !geojson.coordinates[0]) return;
-        const coords = geojson.coordinates[0];
-        const rx0 = coords[0][0], rz0 = -coords[0][1];
-        const rx1 = coords[2][0], rz1 = -coords[2][1];
-        const rleft = Math.min(rx0, rx1), rz_min = Math.min(rz0, rz1);
-        const rw = Math.abs(rx1 - rx0), rh = Math.abs(rz1 - rz0);
-        if (rw <= 0.1 || rh <= 0.1) return;
-
-        const altTeto = getAltTeto(room.id);
         const espLaje = 0.12;
-        const tetoGeom = new THREE.BoxGeometry(rw, espLaje, rh);
+        const tetoGeom = lajeDaRoom(anel, espLaje);
         geometriesRef.current.push(tetoGeom);
         const tetoMesh = new THREE.Mesh(tetoGeom, tetoMat);
-        tetoMesh.position.set(rleft + rw / 2, altTeto + espLaje / 2, rz_min + rh / 2);
-        tetoMesh.receiveShadow = true;
+        tetoMesh.position.y = getAltTeto(room.id);
         tetoMesh.visible = tetoVisivel;
         scene.add(tetoMesh);
         sceneObjectsRef.current.push(tetoMesh);
@@ -1110,14 +1126,42 @@ export default function Canvas3D({
 
 
 
-    // ─── 8. Componentes Elétricos — InstancedMesh + Iluminação Interativa ─────
-    const compGroups = new Map();
-    const switchMeshesRef = [];
+    // ─── 8. Componentes Elétricos — InstancedMesh por grupo + iluminação interativa ─────
+    // (AGENTS.md: todos os componentes em InstancedMesh por grupo de tipo.)
+    // Lâmpadas: por geometria, um par de InstancedMesh — apagadas e acesas —, com a
+    // matriz real num e escala 0 no outro. Interruptores: um InstancedMesh por geometria;
+    // os duplos/triplos têm os botões (clicáveis) num InstancedMesh à parte.
+    const compGroups = new Map();      // tomadas, quadros, caixas…
+    const lampGroups = new Map();      // chave → { geom, ids: [], matrizes: [], apagadas, acesas }
+    const switchGroups = new Map();    // chave → { geom, cor, itens: [{ c, matriz }], clicavel }
+    const switchButtons = [];          // [{ c, commandIndex, matriz }]
+    const clickables = [];             // InstancedMesh clicáveis (raycast)
+    const clickInfo = new Map();       // mesh.uuid → [{ component, commandIndex, cor }] por instanceId
+    const MATRIZ_NULA = new THREE.Matrix4().makeScale(0, 0, 0);
+    const yFinalPorId = new Map(); // altura a que cada componente fica desenhado (para os condutos)
+
+    const matrizDoComponente = (c, yFinal) => {
+      const { posX, posY, posZ } = getComponentPosition3D(c, yFinal);
+      const rotRad = ((c.rotacao || 0) * Math.PI) / 180;
+      const rot = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(c.tipo === "camera" ? Math.PI / 6 : 0, -rotRad, 0, "YXZ")
+      );
+      return new THREE.Matrix4().compose(new THREE.Vector3(posX, posY, posZ), rot, new THREE.Vector3(1, 1, 1));
+    };
     // lampStateMapRef já é useRef global — resetado no início do efeito
 
     // Helper: extrair array de comandos do rótulo JSON, array ou string (ex: "a, b" ou ["a", "b"])
+    // Interruptor sem letra: a mesma regra do PDF (pdf_exporter) — "a"; duplo "a, b"; triplo "a, b, c"
+    const comandosPorOmissao = (tipo) => {
+      if (!String(tipo || "").startsWith("interruptor")) return [];
+      if (tipo === "interruptor_duplo") return ["a", "b"];
+      if (tipo === "interruptor_triplo") return ["a", "b", "c"];
+      return ["a"];
+    };
+
     const getComponentComandosArray = (comp) => {
-      if (!comp || !comp.rotulo) return [];
+      if (!comp) return [];
+      if (!comp.rotulo || comp.rotulo === comp.tipo) return comandosPorOmissao(comp.tipo);
 
       let rawValue = null;
 
@@ -1155,20 +1199,23 @@ export default function Canvas3D({
     };
 
     // Helper: determinar quais lâmpadas estão ligadas a um comando específico de um interruptor
+    // As letras de comando ("a", "b"…) são locais a cada divisão: um interruptor só
+    // comanda as lâmpadas com a mesma letra na sua divisão. Sem divisões (ou com o
+    // interruptor fora de todas), vale a letra em todo o projeto, como antes.
+    const roomIdDe = (c) => getRoomParaComponente(c.x, c.y)?.id ?? null;
     const getLinkedLamps = (switchComp, commandIndex = 0) => {
       const switchComandos = getComponentComandosArray(switchComp);
       const comando = switchComandos[commandIndex];
       if (!comando) return [];
 
+      const salaDoInterruptor = roomIdDe(switchComp);
       const linkedIds = new Set();
 
       componentes.forEach((c) => {
-        if (c.tipo.startsWith("lampada")) {
-          const lampComandos = getComponentComandosArray(c);
-          if (lampComandos.includes(comando)) {
-            linkedIds.add(c.id);
-          }
-        }
+        if (!c.tipo.startsWith("lampada")) return;
+        if (!getComponentComandosArray(c).includes(comando)) return;
+        if (salaDoInterruptor !== null && roomIdDe(c) !== salaDoInterruptor) return;
+        linkedIds.add(c.id);
       });
 
       return Array.from(linkedIds);
@@ -1199,83 +1246,78 @@ export default function Canvas3D({
       return 0;
     };
 
-    // ─── Helper: atualizar visual da lâmpada (ON/OFF) — SEM limite de pool ──
-    // Todas as lâmpadas podem estar acesas visualmente (emissive + sprites).
-    // PointLights são geridas separadamente por distância à câmara (max 12).
-    const updateLamp3DState = (lampObjs) => {
-      const { pointLight, haloSprite, spotFloorMesh, lampMesh, baseWatts, isOn, hasPower,
-        isLedStrip, glowSprites } = lampObjs;
-
-      const shouldBeLit = hasPower && isOn;
-
-      if (shouldBeLit) {
-        // Visuais sempre ON (emissive + sprites — baratos)
-        const lightIntensity = Math.min(3.5, Math.max(1.2, 1.0 + baseWatts / 30));
-        if (pointLight) pointLight.intensity = lightIntensity;
-        if (haloSprite) haloSprite.material.opacity = 0.8;
-        if (spotFloorMesh) spotFloorMesh.material.opacity = 0.35;
-        if (lampMesh && lampMesh.material) {
-          if (isLedStrip) {
-            lampMesh.material.color.setHex(0xfbbf24);
-            lampMesh.material.emissive.setHex(0xfbbf24);
-            lampMesh.material.emissiveIntensity = isDia ? 5.0 : 12.0;
-          } else {
-            lampMesh.material.color.setHex(0xfbbf24);
-            lampMesh.material.emissive.setHex(0xfbbf24);
-            lampMesh.material.emissiveIntensity = isDia ? 0.4 : 2.0;
-          }
+    // ─── Visual de uma lâmpada (acesa/apagada) ──────────────────────────────
+    const updateLamp3DState = (lamp) => {
+      const lit = lamp.hasPower && lamp.isOn;
+      if (lamp.isLedStrip) {
+        const { lampMesh, glowSprites } = lamp;
+        if (lampMesh?.material) {
+          lampMesh.material.color.setHex(lit ? 0xfbbf24 : 0x64748b);
+          lampMesh.material.emissive.setHex(lit ? 0xfbbf24 : 0x000000);
+          lampMesh.material.emissiveIntensity = lit ? (isDia ? 5.0 : 12.0) : 0.0;
         }
-        if (glowSprites) {
-          glowSprites.forEach(sprite => { sprite.material.opacity = 0.55; });
-        }
-      } else {
-        if (pointLight) {
-          pointLight.intensity = 0.0;
-          if (pointLight.parent) pointLight.parent.remove(pointLight);
-        }
-        if (haloSprite) haloSprite.material.opacity = 0.0;
-        if (spotFloorMesh) spotFloorMesh.material.opacity = 0.0;
-        if (lampMesh && lampMesh.material) {
-          lampMesh.material.color.setHex(0x64748b);
-          lampMesh.material.emissive.setHex(0x000000);
-          lampMesh.material.emissiveIntensity = 0.0;
-        }
-        if (glowSprites) {
-          glowSprites.forEach(sprite => { sprite.material.opacity = 0.0; });
-        }
+        glowSprites?.forEach((sprite) => {
+          sprite.visible = lit;
+          sprite.material.opacity = lit ? 0.55 : 0.0;
+        });
+        return;
+      }
+      const { grupo, indice } = lamp;
+      if (grupo?.acesas && grupo?.apagadas) {
+        grupo.acesas.setMatrixAt(indice, lit ? grupo.matrizes[indice] : MATRIZ_NULA);
+        grupo.apagadas.setMatrixAt(indice, lit ? MATRIZ_NULA : grupo.matrizes[indice]);
+        grupo.acesas.instanceMatrix.needsUpdate = true;
+        grupo.apagadas.instanceMatrix.needsUpdate = true;
+      }
+      // Halo e brilho no chão só são desenhados com a lâmpada acesa (sem draw calls apagada)
+      if (lamp.haloSprite) {
+        lamp.haloSprite.visible = lit;
+        lamp.haloSprite.material.opacity = lit ? 0.8 : 0.0;
+      }
+      if (lamp.spotFloorMesh) {
+        lamp.spotFloorMesh.visible = lit;
+        lamp.spotFloorMesh.material.opacity = lit ? 0.35 : 0.0;
       }
     };
 
-    // ─── PointLights dinâmicas: só as 12 mais próximas da câmara ───────────
+    // ─── PointLights: conjunto fixo (até 12) que segue as lâmpadas acesas mais próximas ──
+    // O nº de luzes na cena nunca muda — mudá-lo obriga o three.js a recompilar os
+    // shaders de todos os materiais iluminados; só mudam a posição e a intensidade.
     const MAX_POINTLIGHTS = 12;
+    const nLampadasComLuz = componentes.filter((c) => c.tipo.startsWith("lampada") && c.tipo !== "lampada_led_fita").length;
+    const poolLuzes = [];
+    for (let i = 0; i < Math.min(MAX_POINTLIGHTS, nLampadasComLuz); i++) {
+      const luz = new THREE.PointLight(0xffedd5, 0.0, 5, 1.5);
+      luz.castShadow = false;
+      scene.add(luz);
+      sceneObjectsRef.current.push(luz);
+      poolLuzes.push(luz);
+    }
     let lastPointLightUpdate = 0;
-    const updatePointLightsByDistance = () => {
+    const updatePointLightsByDistance = (forcar = false) => {
       const camera = cameraRef.current;
-      const scene = sceneRef.current;
-      if (!camera || !scene) return;
+      if (!camera || poolLuzes.length === 0) return;
       const now = performance.now();
-      if (now - lastPointLightUpdate < 200) return; // throttle 0.2s
+      if (!forcar && now - lastPointLightUpdate < 200) return; // throttle 0.2s
       lastPointLightUpdate = now;
 
-      const candidates = [];
+      const acesas = [];
       lampStateMapRef.current.forEach((lamp) => {
-        if (lamp.pointLight && lamp.isOn && lamp.hasPower) {
-          candidates.push({
-            dist: camera.position.distanceToSquared(lamp.pointLight.position),
-            pointLight: lamp.pointLight,
-          });
+        if (lamp.luz && lamp.isOn && lamp.hasPower) {
+          acesas.push({ dist: camera.position.distanceToSquared(lamp.luz.posicao), luz: lamp.luz });
         }
       });
-      candidates.sort((a, b) => a.dist - b.dist);
-
-      for (let i = 0; i < Math.min(MAX_POINTLIGHTS, candidates.length); i++) {
-        const pl = candidates[i].pointLight;
-        if (!pl.parent) scene.add(pl);
-      }
-      for (let i = MAX_POINTLIGHTS; i < candidates.length; i++) {
-        const pl = candidates[i].pointLight;
-        if (pl.parent) pl.parent.remove(pl);
-      }
+      acesas.sort((a, b) => a.dist - b.dist);
+      poolLuzes.forEach((pl, idx) => {
+        const alvo = acesas[idx]?.luz;
+        if (alvo) {
+          pl.position.copy(alvo.posicao);
+          pl.distance = alvo.distancia;
+          pl.intensity = alvo.intensidade;
+        } else {
+          pl.intensity = 0.0;
+        }
+      });
     };
     updatePointLightsByDistanceRef.current = updatePointLightsByDistance;
 
@@ -1288,155 +1330,200 @@ export default function Canvas3D({
         const roomDoComp = getRoomParaComponente(c.x, c.y);
         if (roomDoComp) {
           const altTeto = getAltTeto(roomDoComp.id);
-          if (c.tipo === "lampada_pendente") {
-            // Pendente: overrideY = altura do teto, usada para calcular comprimento do cabo
-            overrideY = altTeto;
-          } else {
-            overrideY = altTeto - 0.025; // face inferior da laje de 0.05m
-          }
+          // Pendente: a altura do teto serve para o comprimento do cabo
+          overrideY = c.tipo === "lampada_pendente" ? altTeto : altTeto - 0.025;
         }
       }
       const { geom, cor, yFinal, extraMesh, numSwitches } = getComponentGeometry(c, overrideY);
+      yFinalPorId.set(c.id, yFinal);
+      if (!geom) return; // fita LED: desenhada à parte
+
       const watts = getComponentWatts(c);
       const hasPower = watts > 0;
+      const rotRad = ((c.rotacao || 0) * Math.PI) / 180;
+      const { posX, posY, posZ } = getComponentPosition3D(c, yFinal);
+      const matriz = matrizDoComponente(c, yFinal);
 
-      let lampPointLight = null;
-      let lampHaloSprite = null;
-      let lampFloorMesh = null;
+      if (extraMesh) {
+        posicionarExtra(extraMesh, posX, posY, posZ, rotRad);
+        scene.add(extraMesh);
+        sceneObjectsRef.current.push(extraMesh);
+      }
 
-      // Criar fontes de luz para todas as lâmpadas (pool: removidas da cena quando OFF)
-      const isJardim = c.tipo === "lampada_jardim";
       if (c.tipo.startsWith("lampada")) {
-        // 1. PointLight real (NÃO adicionada à cena ainda — só quando acender)
-        const lightDistance = Math.max(5.0, 4.0 + Math.sqrt(watts > 0 ? watts : 60) * 0.5);
-        lampPointLight = new THREE.PointLight(0xffedd5, 0.0, lightDistance, 1.5);
-        // LED de jardim: luz acima da cabeça (a apontar para cima); teto: luz abaixo
-        const lightY = isJardim ? yFinal + 0.45 : yFinal - 0.1;
-        lampPointLight.position.set(c.x, lightY, -c.y);
-        lampPointLight.castShadow = false;
-        // PointLight NÃO adicionada à cena — gerida por updatePointLightsByDistance
+        const isJardim = c.tipo === "lampada_jardim";
+        // Luz (servida pelo conjunto fixo de PointLights): acima da cabeça no jardim, abaixo da lâmpada no teto
+        const luz = {
+          posicao: new THREE.Vector3(c.x, isJardim ? yFinal + 0.45 : yFinal - 0.1, -c.y),
+          distancia: Math.max(5.0, 4.0 + Math.sqrt(watts > 0 ? watts : 60) * 0.5),
+          intensidade: Math.min(3.5, Math.max(1.2, 1.0 + watts / 30)),
+        };
 
-        // 2. Halo de Brilho
+        // Halo de brilho (só visível acesa)
         const haloMat = new THREE.SpriteMaterial({
           map: getGlowTexture(),
           color: 0xfffde6,
           transparent: true,
-          opacity: 0.0, // Inicia desligado (opacidade 0)
+          opacity: 0.0,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         });
-        lampHaloSprite = new THREE.Sprite(haloMat);
+        const haloSprite = new THREE.Sprite(haloMat);
         const haloScale = Math.min(1.2, Math.max(0.4, 0.4 + (watts / 100) * 0.5));
-        lampHaloSprite.scale.set(haloScale, haloScale, 1.0);
-        // LED de jardim: halo junto à cabeça (0.35m); teto: halo junto à lâmpada
-        lampHaloSprite.position.set(c.x, isJardim ? yFinal + 0.2 : yFinal - 0.05, -c.y);
-        scene.add(lampHaloSprite);
-        sceneObjectsRef.current.push(lampHaloSprite);
+        haloSprite.scale.set(haloScale, haloScale, 1.0);
+        haloSprite.position.set(c.x, isJardim ? yFinal + 0.2 : yFinal - 0.05, -c.y);
+        haloSprite.visible = false;
+        scene.add(haloSprite);
+        sceneObjectsRef.current.push(haloSprite);
 
-        // 3. Fake Glow no Chão
+        // Brilho falso no chão (só visível acesa)
         const floorGlowRadius = Math.min(2.5, Math.max(0.8, 0.8 + (watts / 100) * 0.9));
         const spotPlaneGeom = new THREE.PlaneGeometry(floorGlowRadius * 2.5, floorGlowRadius * 2.5);
         geometriesRef.current.push(spotPlaneGeom);
-
         const spotFloorMat = new THREE.MeshBasicMaterial({
           color: 0xfef08a,
           map: getGlowTexture(),
           transparent: true,
-          opacity: 0.0, // Inicia desligado (opacidade 0)
+          opacity: 0.0,
           depthWrite: false,
           side: THREE.DoubleSide,
           blending: THREE.AdditiveBlending,
         });
         trackedMaterials.push(spotFloorMat);
+        const spotFloorMesh = new THREE.Mesh(spotPlaneGeom, spotFloorMat);
+        spotFloorMesh.position.set(c.x, 0.01, -c.y);
+        spotFloorMesh.rotation.x = -Math.PI / 2;
+        spotFloorMesh.visible = false;
+        scene.add(spotFloorMesh);
+        sceneObjectsRef.current.push(spotFloorMesh);
 
-        lampFloorMesh = new THREE.Mesh(spotPlaneGeom, spotFloorMat);
-        lampFloorMesh.position.set(c.x, 0.01, -c.y);
-        lampFloorMesh.rotation.x = -Math.PI / 2;
-        scene.add(lampFloorMesh);
-        sceneObjectsRef.current.push(lampFloorMesh);
+        const chave = getGeometryGroupKey(geom, cor) || `lampada-${c.id}`;
+        let grupo = lampGroups.get(chave);
+        if (!grupo) {
+          grupo = { geom, ids: [], matrizes: [] };
+          lampGroups.set(chave, grupo);
+        } else {
+          geom.dispose(); // o grupo usa a geometria da primeira lâmpada
+        }
+        grupo.ids.push(c.id);
+        grupo.matrizes.push(matriz);
+        lampStateMapRef.current.set(c.id, {
+          grupo,
+          indice: grupo.ids.length - 1,
+          haloSprite,
+          spotFloorMesh,
+          luz,
+          baseWatts: watts,
+          hasPower,
+          isOn: false,
+        });
+        return;
       }
 
-      if (geom) {
-        // Lâmpadas e Interruptores são renderizados como meshes individuais para controlo dinâmico de iluminação e clique
-        const isInteractiveComp = c.tipo.startsWith("interruptor") || c.tipo.startsWith("lampada");
-        const key = isInteractiveComp ? null : getGeometryGroupKey(geom, cor);
-
-        if (key) {
-          if (!compGroups.has(key)) {
-            compGroups.set(key, { comps: [], geom: geom.clone(), cor });
-          }
-          compGroups.get(key).comps.push({ ...c, yFinal, geomKey: key, extraMesh });
+      if (c.tipo.startsWith("interruptor")) {
+        const nSwitches = numSwitches || 1;
+        const chave = `${getGeometryGroupKey(geom, cor) || `interruptor-${c.id}`}|${nSwitches}`;
+        let grupo = switchGroups.get(chave);
+        if (!grupo) {
+          // Simples: a placa é clicável; duplos/triplos: só os botões
+          grupo = { geom, cor, itens: [], clicavel: nSwitches === 1 };
+          switchGroups.set(chave, grupo);
         } else {
-          const rotRad = ((c.rotacao || 0) * Math.PI) / 180;
-          const isLamp = c.tipo.startsWith("lampada");
-          const initialColor = isLamp ? 0x64748b : cor; // Lâmpadas iniciam com cor cinza (desligadas)
-          const mat = new THREE.MeshStandardMaterial({
-            color: initialColor, roughness: 0.3, metalness: 0.2,
-            emissive: isLamp ? 0x000000 : cor, emissiveIntensity: 0.0, // Inicia sem emissão
-          });
-          trackedMaterials.push(mat);
-
-          const { posX, posY, posZ } = getComponentPosition3D(c, yFinal);
-          const mesh = new THREE.Mesh(geom, mat);
-          mesh.position.set(posX, posY, posZ);
-          mesh.rotation.y = -rotRad;
-          if (c.tipo === "camera") mesh.rotation.x = Math.PI / 6;
-
-          if (c.tipo.startsWith("interruptor")) {
-            const nSwitches = numSwitches || 1;
-            if (nSwitches > 1) {
-              // Multi-switch: criar botões clicáveis individuais sobre a placa base
-              const spacing = 0.055;
-              const totalWidth = (nSwitches - 1) * spacing;
-              for (let i = 0; i < nSwitches; i++) {
-                const btnGeom = new THREE.BoxGeometry(0.035, 0.045, 0.005);
-                const btnMat = new THREE.MeshStandardMaterial({
-                  color: 0x1a1a1a, roughness: 0.7, metalness: 0.1,
-                });
-                trackedMaterials.push(btnMat);
-                const btn = new THREE.Mesh(btnGeom, btnMat);
-                btn.position.set(-totalWidth / 2 + i * spacing, 0, -0.013);
-                btn.userData = { isSwitch: true, component: c, commandIndex: i };
-                switchMeshesRef.push(btn);
-                mesh.add(btn);
-                geometriesRef.current.push(btnGeom);
-              }
-            } else {
-              // Simples: a placa toda é clicável
-              mesh.userData = { isSwitch: true, component: c, commandIndex: 0 };
-              switchMeshesRef.push(mesh);
-            }
-          }
-
-          scene.add(mesh);
-          sceneObjectsRef.current.push(mesh);
-
-          if (isLamp) {
-            lampStateMapRef.current.set(c.id, {
-              pointLight: lampPointLight,
-              haloSprite: lampHaloSprite,
-              spotFloorMesh: lampFloorMesh,
-              lampMesh: mesh,
-              baseWatts: watts,
-              hasPower,
-              isOn: false,
-            });
-          }
-
-          if (extraMesh) {
-            extraMesh.position.set(posX, posY, posZ);
-            extraMesh.rotation.y = -rotRad;
-            scene.add(extraMesh);
-            sceneObjectsRef.current.push(extraMesh);
+          geom.dispose();
+        }
+        grupo.itens.push({ c, matriz });
+        if (nSwitches > 1) {
+          const spacing = 0.055;
+          const totalWidth = (nSwitches - 1) * spacing;
+          for (let k = 0; k < nSwitches; k++) {
+            const local = new THREE.Matrix4().makeTranslation(-totalWidth / 2 + k * spacing, 0, -0.013);
+            switchButtons.push({ c, commandIndex: k, matriz: matriz.clone().multiply(local) });
           }
         }
+        return;
       }
+
+      // Restantes (tomadas, quadros, caixas…): InstancedMesh por geometria e cor
+      const key = getGeometryGroupKey(geom, cor);
+      if (key) {
+        if (!compGroups.has(key)) {
+          compGroups.set(key, { comps: [], geom: geom.clone(), cor });
+        }
+        compGroups.get(key).comps.push({ ...c, yFinal, geomKey: key });
+        geom.dispose(); // o grupo usa um clone
+        return;
+      }
+      // Geometria sem chave de agrupamento: mesh individual
+      const mat = new THREE.MeshStandardMaterial({
+        color: cor, roughness: 0.3, metalness: 0.2, emissive: cor, emissiveIntensity: 0.0,
+      });
+      trackedMaterials.push(mat);
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.position.set(posX, posY, posZ);
+      mesh.rotation.y = -rotRad;
+      if (c.tipo === "camera") mesh.rotation.x = Math.PI / 6;
+      scene.add(mesh);
+      sceneObjectsRef.current.push(mesh);
     });
 
-    // Atualizar estado inicial de todas as lâmpadas (desligadas por padrão)
-    lampStateMapRef.current.forEach((lampObjs) => {
-      updateLamp3DState(lampObjs);
+    // Lâmpadas: par de InstancedMesh por geometria (todas começam apagadas)
+    lampGroups.forEach((grupo) => {
+      const n = grupo.ids.length;
+      const matApagada = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.3, metalness: 0.2 });
+      const matAcesa = new THREE.MeshStandardMaterial({
+        color: 0xfbbf24, roughness: 0.3, metalness: 0.2,
+        emissive: 0xfbbf24, emissiveIntensity: isDia ? 0.4 : 2.0,
+      });
+      trackedMaterials.push(matApagada, matAcesa);
+      grupo.apagadas = new THREE.InstancedMesh(grupo.geom, matApagada, n);
+      grupo.acesas = new THREE.InstancedMesh(grupo.geom, matAcesa, n);
+      for (let k = 0; k < n; k++) {
+        grupo.apagadas.setMatrixAt(k, grupo.matrizes[k]);
+        grupo.acesas.setMatrixAt(k, MATRIZ_NULA);
+      }
+      // As matrizes mudam ao acender/apagar: sem frustum culling (a esfera envolvente ficaria desatualizada)
+      grupo.apagadas.frustumCulled = false;
+      grupo.acesas.frustumCulled = false;
+      geometriesRef.current.push(grupo.geom);
+      scene.add(grupo.apagadas, grupo.acesas);
+      sceneObjectsRef.current.push(grupo.apagadas, grupo.acesas);
     });
+
+    // Interruptores: placas por geometria (cor por instância, para o efeito ao clicar) e botões
+    switchGroups.forEach((grupo) => {
+      const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, metalness: 0.2 });
+      trackedMaterials.push(mat);
+      const placas = new THREE.InstancedMesh(grupo.geom, mat, grupo.itens.length);
+      const corBase = new THREE.Color(grupo.cor);
+      grupo.itens.forEach((item, k) => {
+        placas.setMatrixAt(k, item.matriz);
+        placas.setColorAt(k, corBase);
+      });
+      geometriesRef.current.push(grupo.geom);
+      scene.add(placas);
+      sceneObjectsRef.current.push(placas);
+      if (grupo.clicavel) {
+        clickables.push(placas);
+        clickInfo.set(placas.uuid, grupo.itens.map((item) => ({ component: item.c, commandIndex: 0, cor: grupo.cor })));
+      }
+    });
+    if (switchButtons.length > 0) {
+      const COR_BOTAO = 0x1a1a1a;
+      const btnGeom = new THREE.BoxGeometry(0.035, 0.045, 0.005);
+      const btnMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7, metalness: 0.1 });
+      trackedMaterials.push(btnMat);
+      geometriesRef.current.push(btnGeom);
+      const botoes = new THREE.InstancedMesh(btnGeom, btnMat, switchButtons.length);
+      const corBotao = new THREE.Color(COR_BOTAO);
+      switchButtons.forEach((b, k) => {
+        botoes.setMatrixAt(k, b.matriz);
+        botoes.setColorAt(k, corBotao);
+      });
+      scene.add(botoes);
+      sceneObjectsRef.current.push(botoes);
+      clickables.push(botoes);
+      clickInfo.set(botoes.uuid, switchButtons.map((b) => ({ component: b.c, commandIndex: b.commandIndex, cor: COR_BOTAO })));
+    }
 
     // ─── Fita de LED 3D (segmentos retos iguais ao 2D) ───────────────────────
     componentes.forEach((c) => {
@@ -1602,6 +1689,9 @@ export default function Canvas3D({
       }
     });
 
+    // Estado inicial: todas apagadas (esconde halos, brilhos no chão e brilhos das fitas)
+    lampStateMapRef.current.forEach((lampObjs) => updateLamp3DState(lampObjs));
+
     // Renderizar cada grupo como InstancedMesh
     compGroups.forEach((group) => {
       const { comps, geom: groupGeom, cor } = group;
@@ -1633,8 +1723,7 @@ export default function Canvas3D({
         instanced.setMatrixAt(idx, tempMatrix);
 
         if (c.extraMesh) {
-          c.extraMesh.position.set(posX, posY, posZ);
-          c.extraMesh.rotation.y = -rotRad;
+          posicionarExtra(c.extraMesh, posX, posY, posZ, rotRad);
           scene.add(c.extraMesh);
           sceneObjectsRef.current.push(c.extraMesh);
         }
@@ -1644,19 +1733,16 @@ export default function Canvas3D({
       sceneObjectsRef.current.push(instanced);
     });
 
-    // ─── Raycaster para cliques interativos nos interruptores ─────────────
+    // ─── Raycaster para cliques interativos nos interruptores (InstancedMesh → instanceId) ──
     const raycaster = new THREE.Raycaster();
     const mouse = new THREE.Vector2();
+    const corTemp = new THREE.Color();
     let mouseDownPos = { x: 0, y: 0 };
 
     const handlePointerDown = (e) => {
       // Em 1ª pessoa com pointer lock, clientX/Y não são fiáveis — usamos centro
       const locked = fpsControlsRef.current?.isLocked;
-      if (locked) {
-        mouseDownPos = { x: 0, y: 0 };
-      } else {
-        mouseDownPos = { x: e.clientX, y: e.clientY };
-      }
+      mouseDownPos = locked ? { x: 0, y: 0 } : { x: e.clientX, y: e.clientY };
     };
 
     const handlePointerUp = (e) => {
@@ -1670,7 +1756,6 @@ export default function Canvas3D({
       }
 
       if (locked) {
-        // Crosshair está sempre no centro do ecrã quando o pointer está locked
         mouse.x = 0;
         mouse.y = 0;
       } else {
@@ -1680,52 +1765,41 @@ export default function Canvas3D({
       }
 
       raycaster.setFromCamera(mouse, camera);
-      const intersects = raycaster.intersectObjects(switchMeshesRef, true);
+      const hit = raycaster.intersectObjects(clickables, false)[0];
+      if (!hit || hit.instanceId == null) return;
+      const info = clickInfo.get(hit.object.uuid)?.[hit.instanceId];
+      if (!info) return;
 
-      if (intersects.length > 0) {
-        let hit = intersects[0].object;
-        while (hit && !hit.userData?.isSwitch && hit.parent) {
-          hit = hit.parent;
+      const linkedLampIds = getLinkedLamps(info.component, info.commandIndex);
+      if (linkedLampIds.length === 0) return;
+      const firstState = lampStateMapRef.current.get(linkedLampIds[0]);
+      const newIsOn = !(firstState?.isOn ?? true);
+      linkedLampIds.forEach((lampId) => {
+        const lampObjs = lampStateMapRef.current.get(lampId);
+        if (lampObjs) {
+          lampObjs.isOn = newIsOn;
+          updateLamp3DState(lampObjs);
         }
-        if (hit && hit.userData?.isSwitch) {
-          const switchComp = hit.userData.component;
-          const commandIndex = hit.userData.commandIndex ?? 0;
-          const linkedLampIds = getLinkedLamps(switchComp, commandIndex);
+      });
+      updatePointLightsByDistance(true);
 
-          if (linkedLampIds.length > 0) {
-            const firstState = lampStateMapRef.current.get(linkedLampIds[0]);
-            const newIsOn = !(firstState?.isOn ?? true);
-
-            linkedLampIds.forEach((lampId) => {
-              const lampObjs = lampStateMapRef.current.get(lampId);
-              if (lampObjs) {
-                lampObjs.isOn = newIsOn;
-                updateLamp3DState(lampObjs);
-              }
-            });
-
-            // Atualizar PointLights por distância imediatamente após toggle
-            updatePointLightsByDistanceRef.current?.();
-
-            // Animação/Flash no interruptor ao clicar
-            if (hit.material) {
-              const origColor = hit.material.color.getHex();
-              hit.material.color.setHex(newIsOn ? 0x4ade80 : 0x166534);
-              setTimeout(() => {
-                if (hit.material) hit.material.color.setHex(origColor);
-                requestRender();
-              }, 250);
-            }
-
-            requestRender();
-          }
-        }
-      }
+      // Efeito no interruptor clicado (cor da instância durante 250 ms)
+      const mesh = hit.object;
+      const id = hit.instanceId;
+      mesh.setColorAt(id, corTemp.setHex(newIsOn ? 0x4ade80 : 0x166534));
+      mesh.instanceColor.needsUpdate = true;
+      setTimeout(() => {
+        if (isDisposedRef.current || !mesh.instanceColor) return;
+        mesh.setColorAt(id, corTemp.setHex(info.cor));
+        mesh.instanceColor.needsUpdate = true;
+        requestRender();
+      }, 250);
+      requestRender();
     };
 
     let lastMoveTime = 0;
     const handlePointerMove = (e) => {
-      if (switchMeshesRef.length === 0) return;
+      if (clickables.length === 0) return;
       // Em 1ª pessoa com pointer lock: cursor está oculto, não faz sentido hover
       if (fpsControlsRef.current?.isLocked) return;
       if (e.buttons > 0) return; // Ignorar raycast enquanto se arrasta a câmara
@@ -1738,7 +1812,7 @@ export default function Canvas3D({
       mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
       raycaster.setFromCamera(mouse, camera);
-      const intersects = raycaster.intersectObjects(switchMeshesRef, true);
+      const intersects = raycaster.intersectObjects(clickables, false);
       domElem.style.cursor = intersects.length > 0 ? "pointer" : "default";
     };
 
@@ -1756,6 +1830,11 @@ export default function Canvas3D({
       sceneObjectsRef,
       conduitMeshesRef,
       trackedMaterials,
+      alturaDe: (c) => yFinalPorId.get(c.id) ?? (ALTURAS[c.tipo] || ALTURAS.outro),
+      alturaTetoDe: (c) => {
+        const room = getRoomParaComponente(c.x, c.y);
+        return room ? getAltTeto(room.id) : altParede_teto;
+      },
     });
 
     // ─── Pré-classificação de meshes para bloom seletivo ────────────────────
@@ -1815,6 +1894,8 @@ export default function Canvas3D({
       window.removeEventListener("resize", handleResize);
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleBlur);
+      document.removeEventListener("visibilitychange", handleVisibility);
       domElem.removeEventListener("click", handleCanvasClick);
       domElem.removeEventListener("pointerdown", handlePointerDown);
       domElem.removeEventListener("pointerup", handlePointerUp);
@@ -1835,6 +1916,7 @@ export default function Canvas3D({
         if (m && typeof m.dispose === 'function' && !m._disposed) m.dispose();
       });
       materialsRef.current = [];
+      wallMaterialsRef.current = [];
 
       // Limpar arrays de referências
       conduitMeshesRef.current = [];
@@ -1855,15 +1937,16 @@ export default function Canvas3D({
       disposeTextureCaches();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [geometria, componentes, conexoes, rooms, layerConfigs, modoDiaNoite, alturasPorRoom, alturasPorCamada]);
+  }, [geometria, componentes, conexoes, rooms, layerConfigs, modoDiaNoite, alturasRoomCena, alturasCamadaCena]);
 
   // Atualizar opacidade
   const handleOpacityChange = useCallback((e) => {
     const val = parseFloat(e.target.value);
     setWallOpacity(val);
     wallOpacityRef.current = val;
-    materialsRef.current.forEach((mat) => {
-      if (mat && typeof mat.opacity !== 'undefined') mat.opacity = val;
+    // Só paredes, peitoris e vergas: vidro, teto, brilhos das lâmpadas e condutos têm a sua opacidade
+    wallMaterialsRef.current.forEach((mat) => {
+      if (mat) mat.opacity = val;
     });
     // Quando opacidade das paredes < 60%, tornar condutos visíveis através das paredes
     const showThroughWalls = val < 0.6;
@@ -1873,7 +1956,8 @@ export default function Canvas3D({
         mesh.material.needsUpdate = true;
       }
     });
-  }, []);
+    requestRender();
+  }, [requestRender]);
 
   // ─── Handlers do Teto ──────────────────────────────────────────────────
   const handleTetoOpacityChange = useCallback((e) => {
@@ -2030,78 +2114,23 @@ export default function Canvas3D({
           )}
 
           {rooms.length > 0 && (
-            <div className="control-group">
-              <div style={{ fontWeight: 600, marginBottom: 4, fontSize: "0.82rem" }}>Pé-Direito por Divisão</div>
-              {rooms.map((r) => (
-                <div key={r.id} style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 3, fontSize: "0.8rem" }}>
-                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.nome}>{r.nome || `Divisão ${r.id}`}</span>
-                  <input
-                    type="number" min="2.0" max="6.0" step="0.1"
-                    value={alturasPorRoom[r.id] || 2.8}
-                    onChange={(e) => {
-                      const val = parseFloat(e.target.value);
-                      if (!isNaN(val) && val >= 2.0 && val <= 6.0) {
-                        setAlturasPorRoom((prev) => ({ ...prev, [r.id]: val }));
-                      }
-                    }}
-                    style={{ width: 58, padding: "2px 4px", borderRadius: 4, border: "1px solid var(--border-color, #555)", background: "var(--bg-secondary, #1e1e2e)", color: "inherit", fontSize: "0.8rem" }}
-                  />
-                  <span style={{ fontSize: "0.75rem", opacity: 0.7 }}>m</span>
-                </div>
-              ))}
-            </div>
+            <PeDireitoDivisoes
+              rooms={rooms}
+              alturas={alturasPorRoom}
+              onMudar={(roomId, valor) => setAlturasPorRoom((prev) => ({ ...prev, [roomId]: valor }))}
+              onMudarTodas={(valor) => setAlturasPorRoom(Object.fromEntries(rooms.map((r) => [r.id, valor])))}
+            />
           )}
 
           {geometria && geometria.camadas && Object.keys(layerConfigs).length > 0 && (
-            <div className="dxf-layers-config">
-              <h4>Configuração de Camadas DXF (3D)</h4>
-              <p className="subtitle">Defina o tipo e altura de cada camada:</p>
-              <div className="layers-list">
-                {Object.keys(layerConfigs).map((camada) => (
-                  <div key={camada} className="layer-row" style={{ flexWrap: "wrap" }}>
-                    <span className="layer-name" title={camada}>{camada}</span>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <select
-                        value={layerConfigs[camada]}
-                        onChange={(e) => handleLayerConfigChange(camada, e.target.value)}
-                        className="layer-select"
-                      >
-                        <option value="parede">🧱 Parede</option>
-                        <option value="janela">🪟 Janela</option>
-                        <option value="porta">🚪 Porta/Vão</option>
-                        <option value="teto">🏗️ Teto</option>
-                        <option value="mobiliario">🛋️ Mobiliário/Outro</option>
-                      </select>
-                      {layerConfigs[camada] === "parede" && (
-                        <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
-                          <input
-                            type="number" min="1.0" max="8.0" step="0.1"
-                            title="Altura da camada (m)"
-                            value={alturasPorCamada[camada] || 2.8}
-                            onChange={(e) => {
-                              const val = parseFloat(e.target.value);
-                              if (!isNaN(val) && val >= 1.0 && val <= 8.0) {
-                                setAlturasPorCamada((prev) => ({ ...prev, [camada]: val }));
-                              }
-                            }}
-                            style={{
-                              width: 50,
-                              padding: "2px 4px",
-                              borderRadius: 4,
-                              border: "1px solid var(--border-color, #555)",
-                              background: "var(--bg-secondary, #1e1e2e)",
-                              color: "inherit",
-                              fontSize: "0.75rem",
-                            }}
-                          />
-                          <span style={{ fontSize: "0.75rem", opacity: 0.7 }}>m</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <CamadasDxf3D
+              geometria={geometria}
+              configs={layerConfigs}
+              alturas={alturasPorCamada}
+              onTipo={mudarTipoCamadas}
+              onAltura={mudarAlturaCamadas}
+              onRepor={reporCamadas}
+            />
           )}
 
           <div className="control-legend">

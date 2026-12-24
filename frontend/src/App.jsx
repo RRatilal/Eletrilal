@@ -522,7 +522,7 @@ function Editor({ projeto, geometria, setGeometria, componentes, setComponentes,
 
       {modo3D ? (
         <Suspense fallback={<div className="canvas3d-loading" style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "var(--text-secondary, #9ca3af)" }}>A carregar vista 3D...</div>}>
-          <Canvas3D geometria={geometria} componentes={componentes} conexoes={conexoes} circuitos={circuitos} rooms={rooms} onClose={() => setModo3D(false)} />
+          <Canvas3D geometria={geometria} componentes={componentes} conexoes={conexoes} circuitos={circuitos} rooms={rooms} projectId={projeto.id} onClose={() => setModo3D(false)} />
         </Suspense>
       ) : (
         <Canvas

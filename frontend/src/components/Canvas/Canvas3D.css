@@ -235,88 +235,299 @@
 }
 
 /* Configuração de Camadas DXF (3D) */
-.dxf-layers-config {
-  background: rgba(255, 255, 255, 0.03);
+/* ─── Secções expansíveis do painel (pé-direito, camadas) ─────────── */
+.seccao-3d {
+  margin-bottom: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 8px;
-  padding: 12px;
-  margin-bottom: 20px;
-  border: 1px solid rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.025);
 }
 
-.dxf-layers-config h4 {
+.seccao-3d-cabecalho {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  background: transparent;
+  color: #e5e7eb;
+  text-align: left;
+  cursor: pointer;
+}
+
+.seccao-3d-cabecalho:hover .seccao-3d-titulo {
+  color: #ffffff;
+}
+
+.seccao-3d-seta {
+  color: #9ca3af;
+  transition: transform 150ms ease;
+}
+
+.seccao-3d.aberta .seccao-3d-seta {
+  transform: rotate(90deg);
+}
+
+.seccao-3d-titulo {
   font-size: 12px;
   font-weight: 600;
-  color: #9ca3af;
-  margin: 0 0 4px 0;
-  text-transform: uppercase;
   letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #d1d5db;
 }
 
-.dxf-layers-config .subtitle {
+.seccao-3d-resumo {
+  grid-column: 2;
   font-size: 11px;
   color: #6b7280;
-  margin: 0 0 10px 0;
 }
 
-.layers-list {
-  max-height: 160px;
+.seccao-3d-corpo {
+  padding: 0 12px 12px;
+}
+
+.seccao-3d input[type="number"],
+.seccao-3d input[type="search"] {
+  padding: 3px 6px;
+  border: 1px solid #374151;
+  border-radius: 4px;
+  background: #1f2937;
+  color: #f3f4f6;
+  font-size: 12px;
+}
+
+.seccao-3d input:focus {
+  outline: none;
+  border-color: #ffa62b;
+}
+
+/* Pé-direito */
+.pd-todas {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+  color: #d1d5db;
+}
+
+.pd-todas > span:first-child {
+  flex: 1;
+}
+
+.pd-todas input,
+.pd-linha input {
+  width: 58px;
+}
+
+.pd-aplicar,
+.camadas-repor {
+  padding: 3px 10px;
+  border: 1px solid rgba(255, 166, 43, 0.45);
+  border-radius: 4px;
+  background: rgba(255, 166, 43, 0.12);
+  color: #ffa62b;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pd-aplicar:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pd-lista {
+  max-height: 220px;
   overflow-y: auto;
   padding-right: 4px;
 }
 
-/* Scrollbar estilizada para a lista de camadas */
-.layers-list::-webkit-scrollbar {
-  width: 4px;
-}
-
-.layers-list::-webkit-scrollbar-track {
-  background: rgba(255, 255, 255, 0.01);
-}
-
-.layers-list::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: 2px;
-}
-
-.layer-row {
+.pd-linha {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.02);
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: #d1d5db;
 }
 
-.layer-row:last-child {
-  margin-bottom: 0;
-  padding-bottom: 0;
+.pd-nome {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pd-unidade {
+  font-size: 11px;
+  color: #6b7280;
+}
+
+/* Camadas */
+.camadas-ajuda {
+  margin: 0 0 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #6b7280;
+}
+
+.camadas-filtro {
+  width: 100%;
+  margin-bottom: 8px;
+  box-sizing: border-box;
+}
+
+.camadas-lista {
+  max-height: 280px;
+  margin: 0 0 10px;
+  padding: 0 4px 0 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.camada-grupo {
+  padding: 7px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.camada-grupo:last-child {
   border-bottom: none;
 }
 
-.layer-name {
+.camada-cabecalho {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.camada-expandir,
+.camada-expandir-vazio {
+  width: 16px;
+  flex: 0 0 16px;
+}
+
+.camada-expandir {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #9ca3af;
   font-size: 11px;
-  color: #d1d5db;
-  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: transform 150ms ease;
+}
+
+.camada-expandir.aberto {
+  transform: rotate(90deg);
+}
+
+.camada-nome {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  max-width: 140px;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: #e5e7eb;
 }
 
-.layer-select {
-  background: #1f2937;
-  color: #f3f4f6;
-  border: 1px solid #374151;
+.camada-contagem {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: #6b7280;
+}
+
+.camada-controlos {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 22px;
+}
+
+.tipo-seletor {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tipo-opcao {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
   border-radius: 4px;
-  padding: 2px 6px;
-  font-size: 11px;
-  outline: none;
+  background: transparent;
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.45;
   cursor: pointer;
-  max-width: 120px;
+  transition: opacity 120ms ease, background-color 120ms ease;
 }
 
-.layer-select:focus {
-  border-color: #ffa62b;
+.tipo-opcao:hover {
+  opacity: 0.85;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.tipo-opcao.ativa {
+  opacity: 1;
+  border-color: rgba(255, 166, 43, 0.6);
+  background: rgba(255, 166, 43, 0.14);
+}
+
+.tipo-misto {
+  margin-left: 4px;
+  font-size: 10px;
+  color: #f59e0b;
+}
+
+.camada-altura {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.camada-altura input {
+  width: 50px;
+}
+
+.camada-membros {
+  margin: 6px 0 0 22px;
+  padding: 0;
+  list-style: none;
+}
+
+.camada-membros li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 0;
+}
+
+.camada-membro-nome {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+.camadas-vazio {
+  padding: 6px 0;
+  font-size: 11px;
+  color: #6b7280;
 }
 
 /* Modo de Navegação (Orbital vs 1ª Pessoa) */

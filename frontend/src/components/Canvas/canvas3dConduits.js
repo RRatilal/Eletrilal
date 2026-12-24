@@ -3,7 +3,17 @@ import { ALTURAS, getComponentPosition3D } from "./canvas3dHelpers";
 
 /**
  * Constrói os condutos 3D (tubo PVC/terracota + fio interior colorido por circuito).
+ *
+ * ``alturaDe(comp)`` é a altura a que o componente está desenhado (ex.: lâmpadas
+ * de teto ao pé-direito da sua divisão) e ``alturaTetoDe(comp)`` o pé-direito da
+ * divisão do componente — os troços no teto passam rente a ele.
  */
+const SEGMENTOS_POR_TROCO = 10;   // amostras por troço reto (mantém os cotovelos a 90°)
+const SEGMENTOS_CURVA = 24;       // condutos com ponto de controlo (Bezier)
+const MAX_SEGMENTOS = 80;
+
+const alturaPadrao = (comp) => ALTURAS[comp.tipo] || ALTURAS.outro;
+
 export function construirConexoes3D({
   conexoes,
   componentes,
@@ -13,6 +23,8 @@ export function construirConexoes3D({
   sceneObjectsRef,
   conduitMeshesRef,
   trackedMaterials,
+  alturaDe = alturaPadrao,
+  alturaTetoDe = () => 2.8,
 }) {
   const circuitColors = {};
   const palette = [0x6366f1, 0x22c55e, 0xf59e0b, 0xef4444, 0xec4899, 0x14b8a6, 0x8b5cf6, 0x3b82f6];
@@ -21,7 +33,6 @@ export function construirConexoes3D({
   });
 
   const conduitRadius = 0.018; // raio do tubo conduto (~36mm diâmetro real)
-  const conduitTubularSegments = 4;  // ultra-optimizado: 4 segmentos bastam
   const conduitRadialSegments = 3;   // triângulo ≈ cilindro a esta escala
   conduitMeshesRef.current = [];
 
@@ -60,8 +71,10 @@ export function construirConexoes3D({
 
     const corCircuito = orig.circuit_id ? (circuitColors[orig.circuit_id] || 0x8b5cf6) : 0x8b5cf6;
 
-    const y1 = ALTURAS[orig.tipo] || ALTURAS.outro;
-    const y2 = ALTURAS[dest.tipo] || ALTURAS.outro;
+    const y1 = alturaDe(orig);
+    const y2 = alturaDe(dest);
+    // Pé-direito do troço: o maior das duas divisões (o tubo passa rente ao teto)
+    const teto = Math.max(alturaTetoDe(orig), alturaTetoDe(dest));
     const p1 = new THREE.Vector3(orig.x, y1, -orig.y);
     const p2 = new THREE.Vector3(dest.x, y2, -dest.y);
 
@@ -69,6 +82,7 @@ export function construirConexoes3D({
     const isSub = conn.localizacao === "subterraneo";
 
     let pathCurve;
+    let segmentos = SEGMENTOS_CURVA;
     const hasCurve = conn.c1_x != null && conn.c1_y != null;
 
     if (hasCurve) {
@@ -84,18 +98,19 @@ export function construirConexoes3D({
         ];
         pathCurve = new THREE.CatmullRomCurve3(pathPoints, false, "catmullrom", 1.0);
       } else {
-        const routeY = Math.max(y1, y2, 2.7) + 0.15;
+        const routeY = Math.max(y1, y2, teto - 0.05);
         const c1 = new THREE.Vector3(p1.x, routeY, p1.z);
         const c2 = new THREE.Vector3(p2.x, routeY, p2.z);
         pathCurve = new THREE.CubicBezierCurve3(p1, c1, c2, p2);
       }
     } else {
       // Conduto recto — criar curvas de 90º para entrada em tomadas e interruptores
-      const routeY = isSub ? Math.min(y1, y2, -0.15) - 0.05 : Math.max(y1, y2, 2.7) + 0.05;
+      const routeY = isSub ? Math.min(y1, y2, -0.15) - 0.05 : Math.max(y1, y2, teto - 0.05);
 
       // Helper para obter pontos de entrada com cotovelo de 90 graus
       const getWallEntryPoints = (comp, yComp, tY) => {
-        const isWallComp = comp.tipo.startsWith("tomada") || comp.tipo.startsWith("interruptor") || comp.tipo.startsWith("quadro");
+        const isWallComp = comp.tipo.startsWith("tomada") || comp.tipo.startsWith("interruptor")
+          || comp.tipo.startsWith("quadro") || comp.tipo === "contador";
         const { posX, posY, posZ } = getComponentPosition3D(comp, yComp);
         const ptBase = new THREE.Vector3(posX, posY, posZ);
 
@@ -130,13 +145,16 @@ export function construirConexoes3D({
       ];
 
       pathCurve = new THREE.CatmullRomCurve3(pathPoints, false, "catmullrom", isSub ? 1.0 : 0.0);
+      // Com tensão 0 o caminho é a própria linha quebrada: amostras suficientes por
+      // troço para os cotovelos não serem cortados na diagonal.
+      segmentos = Math.min(MAX_SEGMENTOS, (pathPoints.length - 1) * SEGMENTOS_POR_TROCO);
     }
 
     // Selecionar material: subterrâneo usa terracota, teto/parede usa PVC cinza
     const tubeMat = isSub ? subTubeMat : sharedTubeMat;
 
     // Tubo cilíndrico realista (estilo eletroduto PVC corrugado)
-    const tubeGeom = new THREE.TubeGeometry(pathCurve, conduitTubularSegments, conduitRadius, conduitRadialSegments, false);
+    const tubeGeom = new THREE.TubeGeometry(pathCurve, segmentos, conduitRadius, conduitRadialSegments, false);
     geometriesRef.current.push(tubeGeom);
 
     const tubeMesh = new THREE.Mesh(tubeGeom, tubeMat);
@@ -146,7 +164,7 @@ export function construirConexoes3D({
     conduitMeshesRef.current.push(tubeMesh);
 
     // Fio interior colorido pelo circuito (mais fino, dentro do tubo)
-    const wireGeom = new THREE.TubeGeometry(pathCurve, conduitTubularSegments, conduitRadius * 0.35, 4, false);
+    const wireGeom = new THREE.TubeGeometry(pathCurve, segmentos, conduitRadius * 0.35, 4, false);
     geometriesRef.current.push(wireGeom);
 
     if (!wireMatCache.has(corCircuito)) {
